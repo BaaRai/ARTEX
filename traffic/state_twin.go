@@ -1337,7 +1337,7 @@ func (t *Traffic) StateTwin(ctx context.Context, opts StateTwinOptions) (StateTw
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
-WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
+WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.ordinal ASC, e.rowid ASC LIMIT ?`
 	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(stBodyReadCap, whereArgs, stScanLimit+1)...)
 	if err != nil {
 		return StateTwinReport{}, err

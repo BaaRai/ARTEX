@@ -78,7 +78,7 @@ func (slackChannel) Validate(cfg map[string]any) error {
 	if u.Port() != "" && !slackInsecureHosts[host] {
 		return errors.New("invalid Webhook address: a port is not allowed")
 	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(hook, "#") {
 		return errors.New("invalid Webhook address: it should not have a query or fragment")
 	}
 	if !slackWebhookPath.MatchString(u.EscapedPath()) {

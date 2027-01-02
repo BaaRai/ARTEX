@@ -260,6 +260,8 @@ func (s *ExplorationStore) addNodeContext(ctx context.Context, kind string, payl
 		ctx = context.Background()
 	}
 	raw, _ := json.Marshal(payload)
+	raw = jsonbClean(raw)
+	origin = utf8Clean(origin)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err

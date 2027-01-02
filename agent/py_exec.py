@@ -377,9 +377,10 @@ def client(opt, code):
             raise Refused({"error": "the interpreter did not start: " + text.decode(errors="replace")})
 
     def connect():
-        conn = dial(sock)
-        if conn and not opt["reset"]:
-            return conn  # it compiles the code itself, under the limits the session has set
+        if not opt["reset"]:
+            conn = dial(sock)
+            if conn:
+                return conn  # it compiles the code itself, under the limits the session has set
         check(code)
         with open(opt["dir"] + "/lock", "w") as lock:
             while True:
@@ -390,8 +391,12 @@ def client(opt, code):
                     if time.monotonic() > limit:
                         raise Refused({"error": "another session of the task is still starting"})
                     time.sleep(0.05)
+            conn = dial(sock)
             if conn:
+                if not opt["reset"]:
+                    return conn
                 kill(conn)
+                conn.close()
             others = []
             for name in os.listdir(opt["dir"]):
                 if name == "lock":
@@ -480,7 +485,8 @@ def client(opt, code):
             kill(conn)
     except socket.timeout:
         status["timeout"] = True
-        kill(conn)
+        if conn is not None:
+            kill(conn)
     except OSError as e:
         status = {"error": str(e)}
     signal.signal(signal.SIGTERM, signal.SIG_IGN)

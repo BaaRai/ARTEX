@@ -1164,6 +1164,9 @@ type matchState struct {
 	prefixReady  bool
 	prefix       []string
 	prefixOK     bool
+	netReady     bool
+	net          networkArguments
+	matchedLit   string
 }
 
 func (m *matchState) rawSubject() (string, string, bool) {
@@ -1571,6 +1574,7 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	possibleDeny := false
 	for idx := range rules {
 		r := rules[idx]
+		ms.matchedLit = ""
 		m := ruleMatchState(r, &ms)
 		if m == argvPossible && possible == nil {
 			d := possibleArgvDecision(r)
@@ -1579,8 +1583,9 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		if m == argvPossible && r.Action == "deny" {
 			possibleDeny = true
 		}
-		if m == argvMatched && (possible == nil || r.Action == "deny") {
+		if m == argvMatched && (possible == nil || r.Action == "deny" || networkRuleKindFor(r) != networkRuleNone) {
 			d := persistenceDecision(r)
+			d = decisionWithMatchedLiteral(d, ms.matchedLit)
 			if r.Action == "ask" {
 				// Turbo never answers for a deny rule: an ask that outranks a
 				// deny rule which matches, or may match, stays with an operator.
@@ -1633,6 +1638,9 @@ func possibleArgvDecision(r compiledRule) Decision {
 func ruleMatchState(r compiledRule, ms *matchState) argvMatch {
 	if r.bad {
 		return argvMatched
+	}
+	if kind := networkRuleKindFor(r); kind != networkRuleNone {
+		return ms.matchNetworkRule(kind, r)
 	}
 	if r.MatchType == "argv" {
 		if r.Action == "allow" {
@@ -1734,12 +1742,26 @@ func (i *Interceptor) MatchBuiltinCall(toolName string, input []byte) (Decision,
 
 func matchBuiltinRules(rules []compiledRule, toolName string, input []byte) (Decision, bool) {
 	ms := matchState{toolName: toolName, input: input}
+	var possible *compiledRule
 	for idx := range rules {
 		r := rules[idx]
-		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatchesState(r, &ms) {
+		ms.matchedLit = ""
+		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) {
 			continue
 		}
-		d := persistenceDecision(r)
+		m := ruleMatchState(r, &ms)
+		if m == argvMatched {
+			d := persistenceDecision(r)
+			d = decisionWithMatchedLiteral(d, ms.matchedLit)
+			d.TimeoutEnabled, d.TimeoutSeconds, d.TimeoutAction = false, 0, ""
+			return d, true
+		}
+		if m == argvPossible && possible == nil {
+			possible = &rules[idx]
+		}
+	}
+	if possible != nil {
+		d := persistenceDecision(*possible)
 		d.TimeoutEnabled, d.TimeoutSeconds, d.TimeoutAction = false, 0, ""
 		return d, true
 	}
