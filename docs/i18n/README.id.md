@@ -102,12 +102,13 @@ Rotasi menetapkan intent worker berturut-turut A, B, A, B, tanpa memandang uruta
 selesai. Intent terpisah dapat berjalan bersamaan pada provider berbeda; setiap intent
 mempertahankan provider pilihannya kecuali terjadi failover. Planner dan peran lain yang tidak terikat
 tetap menggunakan profil tugas saat ini. Mematikan rotasi mengembalikan failover
-berurutan di tingkat tugas. Provider yang dikecualikan dilewati, sehingga intent yang dipin ke
-profil yang sudah habis jatuh ke profil tugas saat ini alih-alih mencobanya lagi;
-rotasi tetap berputar di seluruh daftar dan tidak menyeimbangkan ulang di sekitar provider yang mati.
-Menyimpan chain mereset status kegagalannya. Perubahan tidak mengganggu panggilan
-yang sedang berjalan. Kursor rotasi mulai lagi setelah server restart dan menyimpan chain
-tidak meresetnya; urutan profil dan switch tetap tersimpan.
+berurutan di tingkat tugas. Rotasi melewati provider yang dikecualikan, sehingga intent baru
+dibagi merata di antara provider yang tersisa. Intent yang sudah ditetapkan ke suatu provider
+saat provider itu dikecualikan beralih ke profil tugas saat ini alih-alih mencobanya lagi.
+Menyimpan chain mereset status kegagalan, dan semua provider kembali mendapat giliran.
+Perubahan tidak mengganggu panggilan yang sedang berjalan. Kursor rotasi mulai lagi setelah
+server restart dan menyimpan chain tidak meresetnya; urutan profil dan switch tetap
+tersimpan.
 
 API pembuatan tugas dan `PUT /api/tasks/{id}/llm` menerima `llm_rotate: true` bersama
 `llm_profile_ids` yang berurutan. Menghilangkan `llm_rotate` pada update mempertahankan nilainya.
