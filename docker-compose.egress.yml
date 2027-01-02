@@ -29,6 +29,7 @@ services:
       ARTEX_GATEWAY: 172.31.250.1
       ARTEX_BRIDGE: ${ARTEX_BRIDGE:-}
       UPSTREAM_DNS: ${EGRESS_UPSTREAM_DNS:-}
+      EGRESS_FILTER_GATEWAY: ${EGRESS_FILTER_GATEWAY:-0}
     volumes:
       - ./egress-guard/lists:/etc/egress-guard:ro
       - ./egress-guard/logs:/var/log/egress
