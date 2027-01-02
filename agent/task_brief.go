@@ -259,7 +259,7 @@ var (
 	conditionalRe = regexp.MustCompile(`(?i)\b(?:unless|until|except|before|when|if|without|only|yet|once|twice|more than|other than|besides|apart from|with|as|using|via)\b`)
 	// A preceding, parenthesized, or newline-separated clause starting with a
 	// conditional conjunction still attaches a condition to the prohibition.
-	attachedConditionalRe = regexp.MustCompile(`(?i)^\s*(?:unless|until|except|before|when|if)\b`)
+	attachedConditionalRe = regexp.MustCompile(`(?i)^\s*(?:unless|until|except|before|when|if|only\s+(?:if|when|after)|even\s+(?:if|when)|provided(?:\s+that)?|as\s+long\s+as|once|after)\b`)
 	// An order to change something in words that mutatingVerb leaves out. It counts
 	// next to a prohibition ("do not modify users, add one").
 	changeOrderRe = regexp.MustCompile(`(?i)^\s*(?:(?:then|first|instead|just|only)\s+)?(?:add|insert|remove|edit|change|set|reset|replace|send|enable|disable|drop)\b`)
