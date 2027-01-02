@@ -2588,6 +2588,13 @@ func (t *ToolSet) addOneIntentWithWarnings(it intentItem) (int64, string, error)
 			return 0, "", err
 		}
 	}
+	// All tasks share one asset table: an id of another task must not become a
+	// target here, nor reach the worker with the data of that asset.
+	if foreign, err := t.ts.AssetsOfOtherTasks(context.Background(), t.taskID, anchors); err != nil {
+		return 0, "", err
+	} else if len(foreign) > 0 {
+		return 0, "", &invalidIntentAssetIDsError{msg: fmt.Sprintf("asset_ids %v are not assets of this task; use ids of this task's assets, or register the target with insert_assets first", foreign)}
+	}
 	priority := it.Priority
 	if priority == 0 {
 		priority = 5

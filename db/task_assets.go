@@ -339,6 +339,8 @@ RETURNING id`, taskID, assetID).Scan(&detachedID)
 	return detachedID == assetID, nil
 }
 
+// hydrateTaskAssetSources adds to assets how taskID got them and leaves only the
+// auth entries that this task may read.
 func (s *AssetStore) hydrateTaskAssetSources(taskID int64, assets []*Asset) error {
 	if len(assets) == 0 {
 		return nil
@@ -373,7 +375,10 @@ WHERE task_id=$1 AND asset_id=ANY($2::bigint[])`, taskID, ids)
 			}
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return s.keepTaskAuth(taskID, assets)
 }
 
 // IntentAssets returns all local worker targets plus immutable targets from the
