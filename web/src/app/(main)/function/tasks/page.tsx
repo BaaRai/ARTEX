@@ -3496,6 +3496,7 @@ function CreateTaskSheet({
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
+  const timeoutMinutes = Math.max(0, Math.floor(Number(timeoutMin) || 0)); // 0 = no limit
   // Template controls unmount with the sheet content; keep their drafts here.
   const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
 
@@ -3574,7 +3575,7 @@ function CreateTaskSheet({
     }
     dispatch({ type: "request/started", key: "create" });
     try {
-      const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
+      const timeoutSec = timeoutMinutes * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
       await api.createTask({
         name: name.trim(),
@@ -3658,6 +3659,7 @@ function CreateTaskSheet({
               goal={goal}
               categoryID={categoryID}
               interceptRules={interceptRules}
+              timeoutMin={timeoutMin}
               selectedTemplateID={selectedTemplateID}
               onSelectedTemplateIDChange={(id) =>
                 dispatch({ type: "formFieldChanged", patch: { selectedTemplateID: id } })
@@ -3670,6 +3672,7 @@ function CreateTaskSheet({
                     goal: template.goal,
                     categoryID: template.category_id ?? undefined,
                     interceptRules: template.intercept_rules ?? [],
+                    timeoutMinutes: template.timeout_minutes,
                   },
                 });
               }}
@@ -3879,9 +3882,15 @@ function CreateTaskSheet({
 
             {/* Advanced parameters are collapsed by default: timeout/heartbeat/first intent; they take space only when expanded, keeping the common path clean. */}
             <Collapsible>
-              <CollapsibleTrigger className="group flex w-full items-center gap-2 border-t pt-4 font-medium text-sm">
+              <CollapsibleTrigger className="group flex w-full flex-wrap items-center gap-2 border-t pt-4 font-medium text-sm">
                 <ChevronRightIcon className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
                 {t("Advanced settings")}
+                {/* A template can fill the timeout while this section is closed. */}
+                {timeoutMinutes > 0 && (
+                  <Badge variant="outline" className="font-normal">
+                    {t("Timeout: {minutes} min", { minutes: timeoutMinutes })}
+                  </Badge>
+                )}
                 <span className="ms-auto font-normal text-muted-foreground text-xs">
                   {t("Timeout · Heartbeat · First intent · Coverage · Target gate")}
                 </span>

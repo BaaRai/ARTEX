@@ -14,10 +14,12 @@ export type TemplateDraft = {
   goal: string;
   categoryID: number | null;
   interceptRules: AssetInterceptRuleInput[];
+  /** Task timeout in minutes as typed; empty = the template sets none. */
+  timeoutMin: string;
 };
 
 // TemplateSeed holds the initial values carried over from the creation form when using "Save as template".
-export type TemplateSeed = Pick<TemplateDraft, "description" | "goal" | "categoryID" | "interceptRules">;
+export type TemplateSeed = Pick<TemplateDraft, "description" | "goal" | "categoryID" | "interceptRules" | "timeoutMin">;
 
 type TemplateRequest = "save" | "delete";
 
@@ -54,7 +56,25 @@ export const emptyDraft = (): TemplateDraft => ({
   goal: "",
   categoryID: null,
   interceptRules: [],
+  timeoutMin: "",
 });
+
+/** The server's limit: more minutes do not fit into the seconds column of a task. */
+export const MAX_TEMPLATE_TIMEOUT_MINUTES = 35_791_394;
+
+/** Minutes of a typed template timeout; empty = 0 (none), null = not a valid timeout. */
+export function parseTemplateTimeout(text: string): number | null {
+  const value = text.trim();
+  if (value === "") return 0;
+  if (!/^\d+$/.test(value) || Number(value) > MAX_TEMPLATE_TIMEOUT_MINUTES) return null;
+  return Number(value);
+}
+
+/** The form reads 30.0 and 3e1 as 30 minutes, so a template made from it gets "30". Any other text stays as typed. */
+function wholeMinutesText(text: string): string {
+  const minutes = Number(text);
+  return text.trim() !== "" && Number.isInteger(minutes) && minutes >= 0 ? String(minutes) : text;
+}
 
 export function templateDraft(template: TaskTemplate): TemplateDraft {
   return {
@@ -63,6 +83,7 @@ export function templateDraft(template: TaskTemplate): TemplateDraft {
     goal: template.goal,
     categoryID: template.category_id ?? null,
     interceptRules: template.intercept_rules ?? [],
+    timeoutMin: template.timeout_minutes ? String(template.timeout_minutes) : "",
   };
 }
 
@@ -93,10 +114,20 @@ export function taskTemplateManagerReducer(
     case "managerOpened":
       // Opening with a seed ("Save as template") starts a new template from it; otherwise edit the first template.
       if (action.seed) {
-        const { description, goal, categoryID, interceptRules } = action.seed;
+        const { description, goal, categoryID, interceptRules, timeoutMin } = action.seed;
         return {
           ...state,
-          editor: { selectedID: null, draft: { name: "", description, goal, categoryID, interceptRules } },
+          editor: {
+            selectedID: null,
+            draft: {
+              name: "",
+              description,
+              goal,
+              categoryID,
+              interceptRules,
+              timeoutMin: wholeMinutesText(timeoutMin),
+            },
+          },
         };
       }
       return edit(state, action.templates[0] ?? null);

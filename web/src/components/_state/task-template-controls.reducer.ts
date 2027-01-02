@@ -38,6 +38,7 @@ export type TemplateApplyCurrent = {
   goal: string;
   categoryID?: number;
   interceptRules?: AssetInterceptRuleInput[];
+  timeoutMin?: string;
 };
 
 /**
@@ -66,6 +67,15 @@ function interceptRulesEqual(
 }
 
 /**
+ * Whether applying `template` would replace a timeout the operator already
+ * entered. A template without a timeout leaves the entered one alone.
+ */
+export function templateReplacesTimeout(current: TemplateApplyCurrent, template: TaskTemplate): boolean {
+  const entered = current.timeoutMin?.trim() ?? "";
+  return Boolean(template.timeout_minutes) && entered !== "" && Number(entered) !== template.timeout_minutes;
+}
+
+/**
  * Whether applying `template` would overwrite something the operator already
  * entered, so the picker must ask first. Category and task-level rules count
  * alongside description and goal: built-in templates are seeded without
@@ -74,6 +84,7 @@ function interceptRulesEqual(
  * fields were checked.
  */
 export function templateApplyNeedsConfirm(current: TemplateApplyCurrent, template: TaskTemplate): boolean {
+  if (templateReplacesTimeout(current, template)) return true;
   const hasContent =
     current.description.trim() !== "" ||
     current.goal.trim() !== "" ||

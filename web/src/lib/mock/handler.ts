@@ -1397,6 +1397,14 @@ function sortMockTasks() {
   });
 }
 
+function templateTimeout(value: unknown): number {
+  const minutes = value ?? 0;
+  if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 0 || minutes > 35_791_394) {
+    throw new Error("invalid task template: timeout_minutes must be between 0 and 35791394");
+  }
+  return minutes;
+}
+
 function normalizedTemplateName(value: unknown): string {
   return String(value ?? "")
     .trim()
@@ -1749,6 +1757,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       name,
       description,
       goal,
+      timeout_minutes: templateTimeout(b.timeout_minutes),
       created_at: now,
       updated_at: now,
     };
@@ -1769,6 +1778,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     ) {
       throw new Error("template name already exists");
     }
+    template.timeout_minutes = templateTimeout(b.timeout_minutes ?? template.timeout_minutes);
     template.name = name;
     template.description = description;
     template.goal = goal;

@@ -23,9 +23,10 @@ limits apply), and **evidence expectations**.
 ## Using one
 
 Selecting a template only pre-fills the new-task form (description, goal,
-category, and task-level rules) for review — the same as any task template.
-Selection alone never creates or starts a task. It does, however,
-**replace** whatever description, goal, category, and task-level rules are
+category, task-level rules, and the timeout if the template stores one) for
+review — the same as any task template. Selection alone never creates or
+starts a task. It does, however, **replace** whatever description, goal,
+category, and task-level rules are
 already entered in the form with the template's saved values. Built-in
 templates are seeded without rules, so selecting one whose saved rule list
 is still empty after entering allow or block rules removes those
@@ -34,8 +35,11 @@ removing a block rule removes its prohibition); a built-in you edited to
 add rules applies those saved rules instead. The picker asks for
 confirmation before overwriting anything already entered — still, review
 the task-level rules after selecting and re-enter any restrictions the
-task needs. Replace every `<...>` placeholder with the actual scope before
-creating the task, and narrow the goal to the engagement.
+task needs. A template can also store a task timeout in minutes, which
+fills the timeout field of the form. A template without one, such as a
+built-in, leaves the timeout in the form as it is. Replace every `<...>`
+placeholder with the actual scope before creating the task, and narrow the
+goal to the engagement.
 
 ## Customizing or disabling
 

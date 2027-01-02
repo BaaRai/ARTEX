@@ -24,6 +24,7 @@ type taskTemplateRequest struct {
 	Goal           *string                `json:"goal"`
 	CategoryID     *int64                 `json:"category_id"`
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules"`
+	TimeoutMinutes *int                   `json:"timeout_minutes"`
 }
 
 // decodeTaskTemplateRequest decodes the body into req and returns the set of
@@ -127,12 +128,17 @@ func (s *Server) pgCreateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid intercept/allow rule: "+err.Error())
 		return
 	}
+	timeoutMinutes := 0
+	if req.TimeoutMinutes != nil {
+		timeoutMinutes = *req.TimeoutMinutes
+	}
 	template, err := pg.CreateTaskTemplate(db.TaskTemplateInput{
 		Name:           stringValue(req.Name),
 		Description:    stringValue(req.Description),
 		Goal:           stringValue(req.Goal),
 		CategoryID:     req.CategoryID,
 		InterceptRules: rules,
+		TimeoutMinutes: timeoutMinutes,
 	})
 	if err != nil {
 		writeTaskTemplateErr(w, err)
@@ -162,11 +168,11 @@ func (s *Server) pgUpdateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	_, catPresent := present["category_id"]
 	_, rulesPresent := present["intercept_rules"]
-	if req.Name == nil && req.Description == nil && req.Goal == nil && !catPresent && !rulesPresent {
-		writeErr(w, http.StatusBadRequest, "at least one of name, description, goal, category_id, or intercept_rules is required")
+	if req.Name == nil && req.Description == nil && req.Goal == nil && req.TimeoutMinutes == nil && !catPresent && !rulesPresent {
+		writeErr(w, http.StatusBadRequest, "at least one of name, description, goal, category_id, intercept_rules, or timeout_minutes is required")
 		return
 	}
-	patch := db.TaskTemplatePatch{Name: req.Name, Description: req.Description, Goal: req.Goal}
+	patch := db.TaskTemplatePatch{Name: req.Name, Description: req.Description, Goal: req.Goal, TimeoutMinutes: req.TimeoutMinutes}
 	if catPresent {
 		patch.SetCategoryID = true
 		patch.CategoryID = req.CategoryID

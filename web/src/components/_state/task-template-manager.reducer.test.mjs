@@ -1,4 +1,9 @@
-import { initialTaskTemplateManagerState, taskTemplateManagerReducer } from "./task-template-manager.reducer.ts";
+import {
+  initialTaskTemplateManagerState,
+  MAX_TEMPLATE_TIMEOUT_MINUTES,
+  parseTemplateTimeout,
+  taskTemplateManagerReducer,
+} from "./task-template-manager.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -50,4 +55,45 @@ test("successful creation selects the saved template if its draft is still curre
   const before = reduce([{ type: "newStarted" }, { type: "draftChanged", patch: { name: "t3" } }]);
   const after = reduce([{ type: "templateCreated", template: tpl(3), submitted: before.editor }], before);
   assert.equal(after.editor.selectedID, 3);
+});
+
+test("the editor takes the timeout from the template or from the new-task form", () => {
+  let s = reduce([{ type: "templateSelected", template: { ...tpl(1), timeout_minutes: 90 } }]);
+  assert.equal(s.editor.draft.timeoutMin, "90");
+  s = reduce([{ type: "templateSelected", template: { ...tpl(1), timeout_minutes: 0 } }], s);
+  assert.equal(s.editor.draft.timeoutMin, "");
+  const seed = { description: "d", goal: "g", categoryID: null, interceptRules: [], timeoutMin: "45" };
+  s = reduce([{ type: "managerOpened", seed, templates: [tpl(1)] }], s);
+  assert.deepEqual([s.editor.selectedID, s.editor.draft.timeoutMin], [null, "45"]);
+  s = reduce([{ type: "newStarted" }], s);
+  assert.equal(s.editor.draft.timeoutMin, "");
+});
+
+test("a template made from the form takes the minutes the form would use, without rounding", () => {
+  const seed = { description: "d", goal: "g", categoryID: null, interceptRules: [] };
+  for (const [typed, draft] of [
+    ["30.0", "30"],
+    ["3e1", "30"],
+    ["030", "30"],
+    ["0", "0"],
+    ["", ""],
+    ["12.7", "12.7"],
+    ["-5", "-5"],
+  ]) {
+    const s = reduce([{ type: "managerOpened", seed: { ...seed, timeoutMin: typed }, templates: [] }]);
+    assert.equal(s.editor.draft.timeoutMin, draft, typed);
+  }
+});
+
+test("a typed timeout is a whole number of minutes, and empty means none", () => {
+  for (const [text, minutes] of [
+    ["", 0],
+    ["  ", 0],
+    ["0", 0],
+    [" 90 ", 90],
+    [String(MAX_TEMPLATE_TIMEOUT_MINUTES), MAX_TEMPLATE_TIMEOUT_MINUTES],
+  ])
+    assert.equal(parseTemplateTimeout(text), minutes, JSON.stringify(text));
+  for (const text of ["0.5", "-1", "1e3", "12,5", "abc", String(MAX_TEMPLATE_TIMEOUT_MINUTES + 1)])
+    assert.equal(parseTemplateTimeout(text), null, JSON.stringify(text));
 });

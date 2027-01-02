@@ -9,9 +9,12 @@ import {
   initialTaskTemplateControlsState,
   taskTemplateControlsReducer,
   templateApplyNeedsConfirm,
+  templateReplacesTimeout,
 } from "@/components/_state/task-template-controls.reducer";
 import {
   initialTaskTemplateManagerState,
+  MAX_TEMPLATE_TIMEOUT_MINUTES,
+  parseTemplateTimeout,
   type TemplateDraft,
   type TemplateSeed,
   taskTemplateManagerReducer,
@@ -116,7 +119,8 @@ function TaskTemplateManager({
       draft.description.trim() ||
       draft.goal.trim() ||
       draft.categoryID != null ||
-      draft.interceptRules.length
+      draft.interceptRules.length ||
+      draft.timeoutMin.trim()
         ? draft
         : null;
   };
@@ -139,6 +143,13 @@ function TaskTemplateManager({
   };
 
   async function save() {
+    const timeoutMinutes = parseTemplateTimeout(draft.timeoutMin);
+    if (timeoutMinutes === null) {
+      toast.error(
+        t("The timeout must be a whole number of minutes between 0 and {max}.", { max: MAX_TEMPLATE_TIMEOUT_MINUTES }),
+      );
+      return;
+    }
     const input = {
       name: draft.name.trim(),
       description: draft.description.trim(),
@@ -147,6 +158,7 @@ function TaskTemplateManager({
       intercept_rules: draft.interceptRules
         .map((r) => ({ ...r, pattern: r.pattern.trim() }))
         .filter((r) => r.pattern !== ""),
+      timeout_minutes: timeoutMinutes,
     };
     if (!input.name || !input.description || !input.goal) {
       toast.error(t("Fill in the template name, description, and goal"));
@@ -207,7 +219,7 @@ function TaskTemplateManager({
             <SheetTitle>{t("Task template management")}</SheetTitle>
             <SheetDescription>
               {t(
-                "Templates store the description, goal, category, and task-level intercept/allow rules; edits do not affect already-created tasks.",
+                "Templates store the description, goal, category, timeout, and task-level intercept/allow rules; edits do not affect already-created tasks.",
               )}
             </SheetDescription>
           </SheetHeader>
@@ -303,6 +315,21 @@ function TaskTemplateManager({
                   </FieldDescription>
                 </Field>
                 <Field>
+                  <FieldLabel htmlFor="task-template-timeout">{t("Task timeout (minutes, optional)")}</FieldLabel>
+                  {/* A text field: a number field reports unreadable input as empty, which would mean no timeout. */}
+                  <Input
+                    id="task-template-timeout"
+                    inputMode="numeric"
+                    value={draft.timeoutMin}
+                    onChange={(event) => dispatch({ type: "draftChanged", patch: { timeoutMin: event.target.value } })}
+                  />
+                  <FieldDescription>
+                    {t(
+                      "This timeout is prefilled when the template is applied (still editable). Leave it empty to keep the timeout that is already in the new-task form.",
+                    )}
+                  </FieldDescription>
+                </Field>
+                <Field>
                   <FieldLabel>{t("Task-level intercept / allow rules")}</FieldLabel>
                   <AssetInterceptRulesEditor
                     value={draft.interceptRules}
@@ -378,6 +405,7 @@ interface TaskTemplateControlsProps {
   goal: string;
   categoryID?: number;
   interceptRules?: AssetInterceptRuleInput[];
+  timeoutMin: string;
   selectedTemplateID: number | null;
   onSelectedTemplateIDChange: (id: number | null) => void;
   onApply: (template: TaskTemplate) => void;
@@ -390,6 +418,7 @@ export function TaskTemplateControls({
   goal,
   categoryID,
   interceptRules,
+  timeoutMin,
   selectedTemplateID,
   onSelectedTemplateIDChange,
   onApply,
@@ -425,6 +454,8 @@ export function TaskTemplateControls({
     dispatch({ type: "inputValueChanged", value: selectedTemplate?.name ?? "" });
   }, [selectedTemplate]);
 
+  const current = { description, goal, categoryID, interceptRules, timeoutMin };
+
   const applyTemplate = (template: TaskTemplate) => {
     onApply(template);
     onSelectedTemplateIDChange(template.id);
@@ -438,7 +469,7 @@ export function TaskTemplateControls({
       return;
     }
     dispatch({ type: "inputValueChanged", value: template.name });
-    if (templateApplyNeedsConfirm({ description, goal, categoryID, interceptRules }, template)) {
+    if (templateApplyNeedsConfirm(current, template)) {
       dispatch({ type: "confirmRequested", template });
       return;
     }
@@ -481,6 +512,7 @@ export function TaskTemplateControls({
                     goal,
                     categoryID: categoryID ?? null,
                     interceptRules: interceptRules ?? [],
+                    timeoutMin,
                   },
                 })
               }
@@ -532,7 +564,7 @@ export function TaskTemplateControls({
         </Combobox>
         <FieldDescription>
           {t(
-            "Selecting copies the template's description, goal, category, and task-level rules; no link to the template is kept.",
+            "Selecting copies the template's description, goal, category, timeout, and task-level rules; no link to the template is kept.",
           )}
         </FieldDescription>
       </Field>
@@ -550,6 +582,17 @@ export function TaskTemplateControls({
             <AlertDialogDescription>
               {t(
                 "The description, goal, category, and task-level rules already filled in will be replaced by the template's saved values. Built-in templates are seeded without rules: if the template's saved rule list is empty, any allow or block rules entered will be removed. Review the rules after selecting.",
+              )}
+              {pendingTemplate && templateReplacesTimeout(current, pendingTemplate) && (
+                <span className="mt-2 block">
+                  {t(
+                    "The timeout of {current} minutes will be replaced by the template's timeout of {saved} minutes.",
+                    {
+                      current: timeoutMin.trim(),
+                      saved: pendingTemplate.timeout_minutes ?? 0,
+                    },
+                  )}
+                </span>
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
