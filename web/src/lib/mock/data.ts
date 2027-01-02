@@ -4282,6 +4282,7 @@ export const commandRecords = [
   {
     id: 1,
     exploration_id: 1,
+    task_id: 1,
     worker: "worker-1",
     tool: "bash",
     command: JSON.stringify({ command: "curl -s 'https://www.acme.com/search?q=test'" }),
@@ -4292,6 +4293,7 @@ export const commandRecords = [
   {
     id: 2,
     exploration_id: 1,
+    task_id: 1,
     worker: "worker-1",
     tool: "bash",
     command: JSON.stringify({ command: "sqlmap -u 'https://www.acme.com/search?q=1' --batch --dbs" }),
@@ -4302,6 +4304,7 @@ export const commandRecords = [
   {
     id: 3,
     exploration_id: 1,
+    task_id: 1,
     worker: "worker-2",
     tool: "bash",
     command: JSON.stringify({
@@ -4314,6 +4317,7 @@ export const commandRecords = [
   {
     id: 4,
     exploration_id: 1,
+    task_id: 1,
     worker: "worker-2",
     tool: "bash",
     command: JSON.stringify({ command: "nmap -sV -p- 203.0.113.10" }),
@@ -4324,6 +4328,7 @@ export const commandRecords = [
   {
     id: 5,
     exploration_id: 1,
+    task_id: 1,
     worker: "worker-1",
     tool: "bash",
     command: JSON.stringify({ command: "curl -s https://admin.acme.com/login --data 'user=admin&pass=admin123'" }),

@@ -46,6 +46,10 @@ function truncate(s: string, maxLen: number): string {
   return first.slice(0, maxLen) + "…";
 }
 
+function taskLabel(cmd: CommandRecord): string {
+  return cmd.task_id ? `#${cmd.task_id}` : "-";
+}
+
 const PAGE_SIZES = [25, 50, 100];
 const CMD_MAX_LEN = 80;
 
@@ -233,7 +237,7 @@ export default function CommandsPage() {
                       <TableCell className="text-xs text-muted-foreground tabular-nums">
                         {formatShortDateTime(cmd.created_at)}
                       </TableCell>
-                      <TableCell className="text-xs font-mono text-muted-foreground">#{cmd.exploration_id}</TableCell>
+                      <TableCell className="text-xs font-mono text-muted-foreground">{taskLabel(cmd)}</TableCell>
                       <TableCell>
                         <Badge variant="outline" className="text-xs font-mono">
                           {cmd.worker || "-"}
@@ -347,7 +351,7 @@ export default function CommandsPage() {
                 <SheetDescription>{formatShortDateTime(selected.created_at)}</SheetDescription>
                 <div className="flex flex-wrap items-center gap-2 pt-2">
                   <Badge variant="outline" className="text-xs font-mono">
-                    #{selected.exploration_id}
+                    {taskLabel(selected)}
                   </Badge>
                   <Badge variant="outline" className="text-xs font-mono">
                     {selected.worker || "-"}

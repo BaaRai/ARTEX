@@ -29,12 +29,12 @@ func likeLiteralStore(t *testing.T) (*DB, *ExplorationStore, int64) {
 	}
 	// Registered first so it runs last, after the row cleanups.
 	t.Cleanup(func() { d.Close() })
-	expID, err := d.CreateExploration("like literal", "like literal")
+	task, err := d.CreateTask("like literal", "like literal", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM explorations WHERE id=$1`, expID) })
-	return d, d.Exploration(expID), expID
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+	return d, d.Exploration(task.ExplorationID), task.ID
 }
 
 func TestWorkerTraceSearchMatchesKeywordLiterally(t *testing.T) {
@@ -171,20 +171,20 @@ func TestNodeSearchesFindJSONFragment(t *testing.T) {
 func TestPanelSearchesMatchKeywordLiterally(t *testing.T) {
 	for _, c := range likeLiteralCases {
 		t.Run(c.name, func(t *testing.T) {
-			d, s, expID := likeLiteralStore(t)
+			d, s, taskID := likeLiteralStore(t)
 			for i, text := range []string{c.hit, c.decoy} {
-				if _, err := s.AppendActivity(Activity{Worker: "worker", Kind: "tool_use", Tool: "Bash", ToolUseID: fmt.Sprintf("like-%d-%d", expID, i), Detail: text}); err != nil {
+				if _, err := s.AppendActivity(Activity{Worker: "worker", Kind: "tool_use", Tool: "Bash", ToolUseID: fmt.Sprintf("like-%d-%d", taskID, i), Detail: text}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			cmds, total, err := d.ListCommands(&expID, c.q, 0, 10)
+			cmds, total, err := d.ListCommands(&taskID, c.q, 0, 10)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if total != 1 || len(cmds) != 1 || cmds[0].Command != c.hit {
 				t.Errorf("commands: q=%q got %+v total %d, want only %q", c.q, cmds, total, c.hit)
 			}
-			stats, err := d.ToolStats(&expID, c.q)
+			stats, err := d.ToolStats(&taskID, c.q)
 			if err != nil {
 				t.Fatal(err)
 			}

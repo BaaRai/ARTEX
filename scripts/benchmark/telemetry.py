@@ -430,8 +430,6 @@ def collect_task_telemetry(
         raw, err = _safe_get(api, f"/api/tasks/{urllib.parse.quote(tid, safe='')}")
         t_detail = _record("task", raw, err, (dict,)) or {}
 
-    exp_id = t_detail.get("exploration_id") or tid
-
     # 2. Task outcome baseline: GET /api/tasks/{id}/outcome
     raw_outcome, err_outcome = _safe_get(api, f"/api/tasks/{urllib.parse.quote(tid, safe='')}/outcome")
     outcome = _record("outcome", raw_outcome, err_outcome, (dict,)) or {}
@@ -656,7 +654,7 @@ def collect_task_telemetry(
 
     raw_cmd_stats, err_cmd_stats = _safe_get(
         api,
-        f"/api/commands/stats?task={urllib.parse.quote(str(exp_id), safe='')}",
+        f"/api/commands/stats?task={urllib.parse.quote(tid, safe='')}",
     )
     cmd_stats_resp = _record("commands_stats", raw_cmd_stats, err_cmd_stats, (dict,)) or {}
 
