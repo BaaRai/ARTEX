@@ -52,6 +52,9 @@ func TestSlackValidate(t *testing.T) {
 		"https://hooks.slack.com/other/T000/XXXX",
 		"https://user@hooks.slack.com/services/T000/B000/XXXX",
 		"https://hooks.slack.com/services/T0 00/B000/XXXX", // inner whitespace from a broken paste
+		"https://hooks.slack.com/services/T000/B000/XXXX#",
+		"https://hooks.slack.com/services/T000/B000/XXXX#frag",
+		"https://hooks.slack.com/services/T000/B000/XXXX?",
 		"not a url XXXX",
 	}
 	for _, u := range bad {

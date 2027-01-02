@@ -2012,13 +2012,21 @@ func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []st
 	}
 
 	endOfFlags := false
+	codeSeen := false
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
 		if endOfFlags || !w.Literal {
-			addWord(w)
+			if !codeSeen {
+				addWord(w)
+			}
 			continue
 		}
 		tok := w.Value
+		if codeSeen && (tok == "--" || tok == "-" || !strings.HasPrefix(tok, "-")) {
+			// Everything after an inline code option is the program's argv,
+			// not another script to scan.
+			continue
+		}
 		if tok == "--" {
 			endOfFlags = true
 			continue
@@ -2032,12 +2040,14 @@ func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []st
 			if orig := tok[len("--eval="):]; strings.TrimSpace(orig) != "" {
 				payloads = append(payloads, orig)
 			}
+			codeSeen = true
 			continue
 		}
 		if strings.HasPrefix(lower, "--print=") {
 			if orig := tok[len("--print="):]; strings.TrimSpace(orig) != "" {
 				payloads = append(payloads, orig)
 			}
+			codeSeen = true
 			continue
 		}
 		if isPS {
@@ -2045,12 +2055,14 @@ func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []st
 				if orig := tok[len("-command="):]; strings.TrimSpace(orig) != "" {
 					payloads = append(payloads, orig)
 				}
+				codeSeen = true
 				continue
 			}
 			if strings.HasPrefix(lower, "--command=") {
 				if orig := tok[len("--command="):]; strings.TrimSpace(orig) != "" {
 					payloads = append(payloads, orig)
 				}
+				codeSeen = true
 				continue
 			}
 			if lower == "-c" || lower == "-command" || lower == "--command" {
@@ -2058,6 +2070,7 @@ func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []st
 					addWord(rest[i+1])
 					i++
 				}
+				codeSeen = true
 				continue
 			}
 		}
@@ -2067,6 +2080,7 @@ func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []st
 				addWord(rest[i+1])
 				i++
 			}
+			codeSeen = true
 			continue
 		case "-r", "-R", "-B", "-F":
 			if isPHP {
@@ -2074,6 +2088,7 @@ func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []st
 					addWord(rest[i+1])
 					i++
 				}
+				codeSeen = true
 				continue
 			}
 		}
@@ -2081,14 +2096,17 @@ func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []st
 		if !strings.HasPrefix(tok, "--") && len(tok) > 2 {
 			if isPy && strings.HasPrefix(tok, "-c") {
 				payloads = append(payloads, tok[2:])
+				codeSeen = true
 				continue
 			}
 			if !isPy && !isPS && (strings.HasPrefix(tok, "-e") || strings.HasPrefix(tok, "-E")) {
 				payloads = append(payloads, tok[2:])
+				codeSeen = true
 				continue
 			}
 			if isPHP && strings.HasPrefix(tok, "-r") {
 				payloads = append(payloads, tok[2:])
+				codeSeen = true
 				continue
 			}
 			// Combined short flags ending with an inline-code option, e.g.
@@ -2099,6 +2117,7 @@ func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []st
 					addWord(rest[i+1])
 					i++
 				}
+				codeSeen = true
 				continue
 			}
 		}
@@ -2988,17 +3007,32 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 	case "shell_send":
 		f := declaredFields(input)
 		var parts []string
+		enter := f.Submit
+		for _, key := range f.Keys {
+			switch strings.ToLower(strings.TrimSpace(key)) {
+			case "enter", "return":
+				enter = true
+			}
+		}
 		if f.Text != "" {
 			parts = append(parts, f.Text)
 		}
-		if f.Paste != "" {
-			parts = append(parts, f.Paste)
+		if enter {
+			// The tool presses Enter after text, before hex/paste. Named keys
+			// such as "enter" run in the same gap as submit.
+			parts = append(parts, "\n")
 		}
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
 			parts = append(parts, decoded)
 		}
+		if f.Paste != "" {
+			parts = append(parts, f.Paste)
+		}
 		if len(parts) > 0 {
-			return strings.Join(parts, "\n"), true
+			// The tool sends text, then hex, then paste on the same input line
+			// unless the fields themselves contain a newline. Joining with a
+			// separator would turn "echo " + "curl ..." into two commands.
+			return strings.Join(parts, ""), true
 		}
 	}
 	return "", false
@@ -3839,7 +3873,7 @@ func adbShellRemoteWords(args []callWord) (isShell bool, remote []callWord) {
 		}
 		switch tok {
 		case "-s", "-t", "-H", "-P", "-L", "--one-device":
-			i += 2
+			i = min(i+2, len(args))
 			continue
 		case "-a", "-d", "-e", "-v", "--version":
 			i++
@@ -3867,7 +3901,7 @@ func adbShellRemoteWords(args []callWord) (isShell bool, remote []callWord) {
 			break
 		}
 		if tok == "-e" {
-			j += 2
+			j = min(j+2, len(args))
 			continue
 		}
 		if tok == "-n" || tok == "-T" || tok == "-t" || tok == "-x" {
