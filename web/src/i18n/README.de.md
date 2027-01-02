@@ -11,8 +11,8 @@ und API-Beispiele unverändert.
 
 Derzeit stehen Englisch (`en`), Deutsch (`de`), Türkisch (`tr`), Spanisch (`es`),
 Französisch (`fr`), Indonesisch (`id`), brasilianisches Portugiesisch (`pt-BR`),
-vereinfachtes Chinesisch (`zh-CN`), traditionelles Chinesisch (Taiwan, `zh-TW`)
-und Vietnamesisch (`vi`) zur Verfügung. Die Sprachauswahl in den Einstellungen
+vereinfachtes Chinesisch (`zh-CN`), traditionelles Chinesisch (Taiwan, `zh-TW`),
+Vietnamesisch (`vi`) und Arabisch (Ägypten, `ar-EG`) zur Verfügung. Die Sprachauswahl in den Einstellungen
 übernimmt die Einträge direkt aus `LOCALES`.
 
 Eine im Browser unter `artex.locale` gespeicherte Auswahl hat Vorrang.

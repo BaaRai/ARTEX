@@ -730,7 +730,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
             onClick={() => dispatch({ type: "previousPage" })}
             aria-label={t("Previous page")}
           >
-            <ChevronLeftIcon />
+            <ChevronLeftIcon className="rtl:-scale-x-100" />
           </Button>
           <span className="tabular-nums">
             {page} / {pageCount}
@@ -742,7 +742,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
             onClick={() => dispatch({ type: "nextPage", pageCount })}
             aria-label={t("Next page")}
           >
-            <ChevronRightIcon />
+            <ChevronRightIcon className="rtl:-scale-x-100" />
           </Button>
         </div>
       </CardFooter>

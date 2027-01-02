@@ -6,7 +6,7 @@ import { Slot } from "radix-ui"
 
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
-import { t } from "@/i18n"
+import { direction, t } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
@@ -223,7 +223,9 @@ function Sidebar({
               "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
             } as React.CSSProperties
           }
-          side={side}
+          // The desktop sidebar is placed with logical start/end; a Sheet names a physical edge,
+          // so mirror it in RTL to keep the sidebar at the start of the page.
+          side={direction === "rtl" ? (side === "left" ? "right" : "left") : side}
         >
           <SheetHeader className="sr-only">
             <SheetTitle>{t("Sidebar")}</SheetTitle>

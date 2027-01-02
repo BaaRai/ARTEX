@@ -61,7 +61,9 @@ function StreamMessageRow({ message }: { message: TrafficStreamMessage }) {
         <div className="font-medium text-amber-700 text-xs dark:text-amber-400">
           {t("#{seq} Recording limit reached: later messages were not stored", { seq: message.seq })}
         </div>
-        <pre className={payloadClass}>{message.payload}</pre>
+        <pre dir="ltr" className={payloadClass}>
+          {message.payload}
+        </pre>
       </div>
     );
   }
@@ -81,7 +83,9 @@ function StreamMessageRow({ message }: { message: TrafficStreamMessage }) {
           {formatBytes(message.size)} · {new Date(message.ts * 1000).toLocaleTimeString(intlLocale)}
         </span>
       </div>
-      <pre className={payloadClass}>{full?.text ?? message.payload}</pre>
+      <pre dir="ltr" className={payloadClass}>
+        {full?.text ?? message.payload}
+      </pre>
       {message.blob && (
         <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
           <span className="break-all font-mono">blob {message.blob}</span>

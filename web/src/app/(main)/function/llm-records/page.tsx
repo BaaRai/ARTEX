@@ -371,7 +371,7 @@ export default function LLMRecordsPage() {
             aria-label={t("Previous page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
-            <ChevronLeftIcon />
+            <ChevronLeftIcon className="rtl:-scale-x-100" />
           </Button>
           <span className="tabular-nums">
             {page + 1} / {totalPages}
@@ -384,7 +384,7 @@ export default function LLMRecordsPage() {
             aria-label={t("Next page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
-            <ChevronRightIcon />
+            <ChevronRightIcon className="rtl:-scale-x-100" />
           </Button>
         </div>
       </div>
@@ -533,7 +533,10 @@ export default function LLMRecordsPage() {
                 </div>
                 <ScrollToEndArea contentKey={reqText} className="min-h-0 flex-1">
                   {detailPane(
-                    <pre className="p-3 font-mono text-xs break-all whitespace-pre-wrap">
+                    <pre
+                      dir={reqText ? "ltr" : undefined}
+                      className="p-3 font-mono text-xs break-all whitespace-pre-wrap"
+                    >
                       {reqText || t("(empty)")}
                     </pre>,
                   )}
@@ -547,6 +550,7 @@ export default function LLMRecordsPage() {
                 <ScrollToEndArea contentKey={respText} className="min-h-0 flex-1">
                   {detailPane(
                     <pre
+                      dir={respText ? "ltr" : undefined}
                       className={cn(
                         "p-3 font-mono text-xs break-all whitespace-pre-wrap",
                         selected.status !== "ok" && "text-red-600 dark:text-red-400",

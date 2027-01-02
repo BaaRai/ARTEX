@@ -146,7 +146,9 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
             key={target.key}
             className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/60 py-0.5 pe-0.5 ps-1.5"
           >
-            <span className="font-mono">{target.label}</span>
+            <span dir={target.kind === "company" ? "auto" : "ltr"} className="font-mono">
+              {target.label}
+            </span>
             {target.port ? (
               <Badge variant="secondary" className="h-4 px-1 font-mono text-[10px]">
                 {t("Port {port}", { port: target.port })}

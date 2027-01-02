@@ -10,13 +10,12 @@
 //
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
-export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi" | "de";
+export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi" | "de" | "ar-EG";
 
 export type Direction = "ltr" | "rtl";
 
-// Writing direction of each locale. Every locale shipped today is left-to-right;
-// a future RTL locale (for example Arabic or Hebrew) sets "rtl" here, and the
-// document and Radix primitives follow it.
+// Writing direction of each locale. Arabic is right-to-left; every other locale
+// shipped today is left-to-right. The document and Radix primitives follow it.
 const DIRECTIONS: Record<Locale, Direction> = {
   tr: "ltr",
   en: "ltr",
@@ -28,6 +27,7 @@ const DIRECTIONS: Record<Locale, Direction> = {
   "zh-TW": "ltr",
   vi: "ltr",
   de: "ltr",
+  "ar-EG": "rtl",
 };
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
@@ -45,6 +45,7 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "zh-TW", label: "繁體中文（台灣）" },
   { code: "vi", label: "Tiếng Việt" },
   { code: "de", label: "Deutsch" },
+  { code: "ar-EG", label: "العربية" },
 ];
 
 const STORAGE_KEY = "artex.locale";
@@ -61,6 +62,7 @@ const DICTIONARIES: Record<Exclude<Locale, "en">, () => Promise<{ default: Dicti
   "zh-TW": () => import("./locales/zh-TW.json"),
   vi: () => import("./locales/vi.json"),
   de: () => import("./locales/de.json"),
+  "ar-EG": () => import("./locales/ar-EG.json"),
 };
 
 const INTL_LOCALES: Record<Locale, string> = {
@@ -74,6 +76,8 @@ const INTL_LOCALES: Record<Locale, string> = {
   "zh-TW": "zh-TW",
   vi: "vi-VN",
   de: "de-DE",
+  // All other numbers in the UI are Latin digits, so dates use them too.
+  "ar-EG": "ar-EG-u-nu-latn",
 };
 
 function detectLocale(): Locale {

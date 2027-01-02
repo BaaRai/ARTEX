@@ -778,7 +778,10 @@ function FindingPoCPanelInner({
                       successMessage={t("Python PoC copied")}
                     />
                   </div>
-                  <pre className="max-h-80 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs leading-5">
+                  <pre
+                    dir={data.repro_py ? "ltr" : undefined}
+                    className="max-h-80 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs leading-5"
+                  >
                     {data.repro_py || t("No Python script generated.")}
                   </pre>
                 </TabsContent>
@@ -791,7 +794,10 @@ function FindingPoCPanelInner({
                       successMessage={t("Shell PoC copied")}
                     />
                   </div>
-                  <pre className="max-h-80 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs leading-5">
+                  <pre
+                    dir={data.repro_sh ? "ltr" : undefined}
+                    className="max-h-80 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs leading-5"
+                  >
                     {data.repro_sh || t("No shell script generated.")}
                   </pre>
                 </TabsContent>

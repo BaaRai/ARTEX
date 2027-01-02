@@ -742,7 +742,7 @@ export default function TrafficPage() {
                 onClick={() => dispatch({ type: "previousPageRequested" })}
                 aria-label={t("Previous page")}
               >
-                <ChevronLeftIcon />
+                <ChevronLeftIcon className="rtl:-scale-x-100" />
               </Button>
               {traffic !== null && (
                 <span className="tabular-nums">
@@ -757,7 +757,7 @@ export default function TrafficPage() {
                 onClick={() => dispatch({ type: "nextPageRequested", pageCount })}
                 aria-label={t("Next page")}
               >
-                <ChevronRightIcon />
+                <ChevronRightIcon className="rtl:-scale-x-100" />
               </Button>
             </div>
           </div>
@@ -996,7 +996,9 @@ export default function TrafficPage() {
                         </TableCell>
                         <TableCell className="max-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="min-w-0 truncate font-mono text-xs">{e.url}</span>
+                            <span dir="ltr" className="min-w-0 truncate font-mono text-xs">
+                              {e.url}
+                            </span>
                             {e.rewritten ? (
                               <Badge
                                 variant="outline"
@@ -1015,7 +1017,9 @@ export default function TrafficPage() {
                           </span>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                        <TableCell className="text-end text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
+                        <TableCell className="text-end text-xs tabular-nums">
+                          <span dir="ltr">{formatBytes(e.resp_len)}</span>
+                        </TableCell>
                       </TableRow>
                     ))}
                     {exchanges.length === 0 && !trafficQuery.isError && (
@@ -1064,7 +1068,9 @@ export default function TrafficPage() {
                       </span>
                     </div>
                     <SheetTitle className="break-all font-mono">{selected.host}</SheetTitle>
-                    <SheetDescription className="break-all font-mono">{selected.url}</SheetDescription>
+                    <SheetDescription dir="ltr" className="break-all font-mono">
+                      {selected.url}
+                    </SheetDescription>
                   </SheetHeader>
                   <Tabs
                     value={inspector.tab}
