@@ -1,5 +1,6 @@
 import { createElement } from "react";
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { CredentialsTab } from "../_tabs/credentials-tab.tsx";
@@ -7,31 +8,28 @@ import { credentialsTabReducer, initialCredentialsTabState } from "./credentials
 import assert from "node:assert/strict";
 import test from "node:test";
 
-test("an unchanged poll keeps the same state; a changed one or a recovery does not", () => {
-  const items = [{ id: 1, domain: "a.example", username: "u" }];
-  const s = credentialsTabReducer(initialCredentialsTabState, { type: "listLoaded", items });
-  assert.equal(credentialsTabReducer(s, { type: "listLoaded", items: structuredClone(items) }), s);
-  assert.equal(credentialsTabReducer(s, { type: "listLoaded", items: [] }).items.length, 0);
-  const failed = credentialsTabReducer(s, { type: "failed", error: "offline" });
-  assert.equal(credentialsTabReducer(failed, { type: "listLoaded", items }).error, "");
+test("an error stays until it is cleared, and clearing nothing keeps the state", () => {
+  const failed = credentialsTabReducer(initialCredentialsTabState, { type: "failed", error: "offline" });
+  assert.equal(failed.error, "offline");
+  const cleared = credentialsTabReducer(failed, { type: "errorCleared" });
+  assert.equal(cleared.error, "");
+  assert.equal(credentialsTabReducer(cleared, { type: "errorCleared" }), cleared);
 });
 
-test("a poll that changes one field of one row updates that row", () => {
-  const items = [
-    { id: 1, domain: "a.example", username: "u", note: "" },
-    { id: 2, domain: "b.example", username: "v", note: "" },
-  ];
-  const s = credentialsTabReducer(initialCredentialsTabState, { type: "listLoaded", items });
-  const next = structuredClone(items);
-  next[1].note = "admin";
-  const updated = credentialsTabReducer(s, { type: "listLoaded", items: next });
-  assert.notEqual(updated, s);
-  assert.equal(updated.items[1].note, "admin");
-  assert.deepEqual(updated.items[0], items[0]);
+test("adding a credential empties the form, including the password", () => {
+  const typed = credentialsTabReducer(initialCredentialsTabState, {
+    type: "formFieldChanged",
+    patch: { domain: "a.example", username: "u", password: "secret", note: "n" },
+  });
+  assert.equal(typed.form.password, "secret");
+  const added = credentialsTabReducer(typed, { type: "credentialAdded" });
+  assert.deepEqual(added.form, { domain: "", username: "", password: "", note: "" });
 });
 
 test("the add form masks the password and shows where the account is sent", () => {
-  const html = renderToStaticMarkup(createElement(CredentialsTab, { taskId: "t1" }));
+  const html = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: new QueryClient() }, createElement(CredentialsTab, { taskId: "t1" })),
+  );
   const password = html.match(/<input[^>]*placeholder="password[^>]*>/)?.[0] ?? "";
   assert.match(password, /type="password"/);
   assert.match(password, /autocomplete="new-password"/i);

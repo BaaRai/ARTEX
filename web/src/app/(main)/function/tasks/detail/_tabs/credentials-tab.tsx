@@ -2,8 +2,10 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, TrashIcon } from "lucide-react";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,7 +14,9 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL, refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
 
 import { credentialsTabReducer, initialCredentialsTabState } from "../_state/credentials-tab.reducer";
 
@@ -21,46 +25,53 @@ import { credentialsTabReducer, initialCredentialsTabState } from "../_state/cre
 // Passwords are masked server-side and never sent to the browser.
 export function CredentialsTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(credentialsTabReducer, initialCredentialsTabState);
-  const { items, error, form } = state;
-  const adding = state.requests.add.pending;
+  const { error, form } = state;
   const { domain, username, password, note } = form;
+  const queryClient = useQueryClient();
 
-  const load = React.useCallback(() => {
-    api
-      .taskCredentials(taskId)
-      .then((r) => dispatch({ type: "listLoaded", items: r }))
-      .catch((e) => dispatch({ type: "failed", error: (e as Error).message }));
-  }, [taskId]);
-
+  // Agent runs can record credentials mid-task; a light poll keeps the tab current.
+  const credentials = useQuery({
+    queryKey: queryKeys.taskCredentials(taskId),
+    queryFn: () => api.taskCredentials(taskId),
+    refetchInterval: 15000,
+    ...POLL,
+  });
+  const items = credentials.data ?? null;
+  const credentialsSeen = useReadState(queryKeys.taskCredentials(taskId), { silent: true }).seen;
   React.useEffect(() => {
-    load();
-    // Agent runs can record credentials mid-task; a light poll keeps the tab current.
-    return setVisibleInterval(load, 15000);
-  }, [load]);
+    if (credentials.dataUpdatedAt) dispatch({ type: "errorCleared" });
+  }, [credentials.dataUpdatedAt]);
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.taskCredentials(taskId) });
 
-  async function add() {
-    if (!domain.trim() || !username.trim()) return;
-    dispatch({ type: "request/started", key: "add" });
-    try {
-      await api.addTaskCredential(taskId, {
+  const addCredential = useMutation({
+    mutationFn: (task: string) =>
+      api.addTaskCredential(task, {
         domain: domain.trim(),
         username: username.trim(),
         password, // empty = "agent generates and records it"
         note: note.trim(),
-      });
+      }),
+    onSuccess: (_, task) => {
       dispatch({ type: "credentialAdded" });
-      load();
-    } catch (e) {
-      dispatch({ type: "failed", error: (e as Error).message });
-    } finally {
-      dispatch({ type: "request/finished", key: "add" });
-    }
+      void refreshQueries(queryClient, { queryKey: queryKeys.taskCredentials(task) });
+    },
+    onError: (e) => dispatch({ type: "failed", error: e.message }),
+    onSettled: () => {
+      addCredential.reset();
+    },
+    gcTime: 0,
+  });
+  const adding = addCredential.isPending;
+
+  function add() {
+    if (!domain.trim() || !username.trim()) return;
+    addCredential.mutate(taskId);
   }
 
   async function remove(id: number) {
     try {
       await api.deleteTaskCredential(taskId, id);
-      load();
+      reload();
     } catch (e) {
       dispatch({ type: "failed", error: (e as Error).message });
     }
@@ -78,9 +89,14 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {error ? <p className="text-destructive text-sm">{error}</p> : null}
+        {credentials.isError && (
+          <ReadErrorNotice error={credentials.error} onRetry={() => void credentials.refetch()} />
+        )}
         {items === null ? (
-          <Skeleton className="h-24 w-full" />
-        ) : items.length === 0 ? (
+          credentials.isError ? null : (
+            <Skeleton className="h-24 w-full" />
+          )
+        ) : items.length === 0 && credentials.isError ? null : items.length === 0 ? (
           <Empty>
             <EmptyHeader>
               <EmptyTitle>{t("No test accounts")}</EmptyTitle>
@@ -109,6 +125,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
                     variant="ghost"
                     className="size-7"
                     aria-label={t("Delete credential")}
+                    disabled={!credentialsSeen}
                     onClick={() => remove(c.id)}
                   >
                     <TrashIcon />
@@ -123,11 +140,13 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
           <Input
             placeholder={t("domain (e.g. target.example.com)")}
             value={domain}
+            disabled={adding}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { domain: e.target.value } })}
           />
           <Input
             placeholder={t("email or username")}
             value={username}
+            disabled={adding}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { username: e.target.value } })}
           />
           <Input
@@ -135,6 +154,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
             type="password"
             autoComplete="new-password"
             value={password}
+            disabled={adding}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { password: e.target.value } })}
           />
           <Button variant="outline" disabled={adding || !domain.trim() || !username.trim()} onClick={add}>
@@ -144,6 +164,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
             className="sm:col-span-4"
             placeholder={t("note (optional, e.g. program alias account)")}
             value={note}
+            disabled={adding}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { note: e.target.value } })}
           />
         </div>
