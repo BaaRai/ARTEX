@@ -4037,7 +4037,12 @@ func renderWordUnquotedSubst(w *syntax.Word, subst string, unescape bool) string
 		case *syntax.SglQuoted:
 			text := p.Value
 			if p.Dollar && unescape {
-				text, _, _ = strings.Cut(unescapeANSIC(text), "\x00")
+				text = unescapeANSIC(p.Value)
+				// Bash 5.2 reads \c\\ as one escape and 3.2 as \c\ and a
+				// second escape, so a NUL after it may not be one.
+				if !strings.Contains(p.Value, `\c\\`) {
+					text, _, _ = strings.Cut(text, "\x00")
+				}
 			}
 			sb.WriteString(text)
 		case *syntax.Lit:

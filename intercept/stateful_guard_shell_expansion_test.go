@@ -39,6 +39,9 @@ func TestClassifyHTTPActionShellPayloadWithExpansion(t *testing.T) {
 		{"ANSI-C newline before the request", `sh -c $'true\ncurl -X DELETE https://api.example.test/'"$ID"`, true, host},
 		{"ANSI-C part cut at a NUL", `sh -c $'true\0 #'"; curl -X DELETE https://api.example.test/$ID"`, true, host},
 		{"ANSI-C control-backslash before a zero", `sh -c $'echo hi\c\\0; curl -X POST https://api.example.test/'"$ID"`, true, host},
+		// Bash 3.2 runs these two requests, Bash 5.2 does not.
+		{"ANSI-C control-backslash before a newline", `sh -c $'true\c\\ncurl -X DELETE https://api.example.test/'"$ID"`, true, host},
+		{"the same in a literal payload", `sh -c $'true\c\\ncurl -X DELETE https://api.example.test/'`, true, host},
 		{"backslash-escaped spaces", `sh -c curl\ -X\ DELETE\ https://api.example.test/"$ID"`, true, host},
 		{"ANSI-C space in the method flag", `sh -c $'curl -X\x20DELETE https://api.example.test/'"$ID"`, true, host},
 
@@ -47,7 +50,6 @@ func TestClassifyHTTPActionShellPayloadWithExpansion(t *testing.T) {
 		{"printed request", `sh -c "echo curl -X POST $U"`, false, ""},
 		{"printed quoted request", `sh -c "echo 'curl -X POST $U'"`, false, ""},
 		{"ANSI-C request after a NUL", `sh -c $'echo hi\0; curl -X POST https://api.example.test/'"$ID"`, false, ""},
-		{"ANSI-C control-backslash, no newline", `sh -c $'true\c\\ncurl -X DELETE https://api.example.test/'`, false, ""},
 		{"printed backslash-escaped request", `sh -c echo\ curl\ --data=x\ https://api.example.test/"$ID"`, false, host},
 		{"printed ANSI-C quotes", `sh -c $'echo \x27)\x27 https://api.example.test/'"$ID"`, false, ""},
 		{"local command", `sh -c "cd $D && grep '$P' notes.txt"`, false, ""},
