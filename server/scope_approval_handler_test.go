@@ -26,7 +26,13 @@ func TestTaskScopeAddWakesPlannerOnlyForRequestedRow(t *testing.T) {
 	if _, err := f.as.AddAgentScope(tid, "ip", "203.0.113.9", "Network access requested: owned fixture", "agent"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.as.AddAutoScope(tid, "ip", "", "", "198.51.100.10"); err != nil {
+	for _, ip := range []string{"198.51.100.10", "198.51.100.11"} {
+		if err := f.as.AddAutoScope(tid, "ip", "", "", ip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A worker then asks for a host that discovery had already recorded.
+	if _, err := f.as.AddAgentScope(tid, "ip", "198.51.100.11", "Network access requested: owned fixture", "agent"); err != nil {
 		t.Fatal(err)
 	}
 	post := func(kind, value string) bool {
@@ -56,5 +62,11 @@ func TestTaskScopeAddWakesPlannerOnlyForRequestedRow(t *testing.T) {
 	}
 	if !post("cidr", "203.0.113.0/24") {
 		t.Fatal("a grant covering the requested row queued no approval trigger")
+	}
+	if post("cidr", "203.0.113.0/24") {
+		t.Error("re-adding the covering grant queued an approval trigger")
+	}
+	if !post("ip", "198.51.100.11") {
+		t.Error("approving a request for an auto-discovered row queued no approval trigger")
 	}
 }
