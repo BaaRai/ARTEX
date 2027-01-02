@@ -1,8 +1,10 @@
 # LLM data retention
 
-ARTEX writes model-call records to its own PostgreSQL database. A hosted model
-provider's retention policy applies to the data it handles. ARTEX's recording
-settings apply to this deployment's copy.
+The **Recording** toggle controls whether ARTEX saves new model-call records
+in PostgreSQL. Each hosted provider or gateway has its own retention
+policy. With [multiple providers](DEPLOYMENT.md#multi-provider-workers),
+calls from the same task can reach different providers. Review the policy
+of each recipient before sending personal or confidential data.
 
 ## Model-call records
 
@@ -41,6 +43,11 @@ metadata such as model, conversation and task IDs, and token usage. Reply text
 requires opting in to content capture. Exporting model reasoning also requires
 `ARTEX_OTEL_CAPTURE_REASONING=true`. The LLM call spans omit prompt text. See the
 [OpenTelemetry settings](OPS.md#2-configuration-precedence).
+
+Content capture also affects separate tool spans. These can include tool
+arguments and results, which may contain personal or confidential data
+even when the model span omits the prompt. Review the trace destination's
+access and retention policies separately from the model provider's.
 
 ## Optional side-question expiry
 
