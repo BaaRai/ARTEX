@@ -816,6 +816,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesInstallV8(); err != nil {
 		return fmt.Errorf("seed install intercept rules v8: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesInstallV9(); err != nil {
+		return fmt.Errorf("seed install intercept rules v9: %w", err)
+	}
 	if err := d.seedDefaultInterceptRulesV8(); err != nil {
 		return fmt.Errorf("seed intercept rules v8: %w", err)
 	}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -107,11 +108,28 @@ func TestGateConstantDetectionAndIntentGuard(t *testing.T) {
 	if err != nil || shadowRes.IsError {
 		t.Fatalf("expected shadow mode to flag rather than reject, got err=%v res=%s", err, shadowRes.Flatten())
 	}
-	var createdID int64
-	_ = json.Unmarshal([]byte(strings.TrimPrefix(shadowRes.Flatten(), "intent created: ")), &createdID)
-	node, _ := store.GetNode(createdID)
-	if node == nil || !strings.Contains(string(node.Payload), "gate_constant_shadow_warning") {
-		t.Fatalf("expected gate_constant_shadow_warning on intent payload, got %s", string(node.Payload))
+	out := shadowRes.Flatten()
+	firstLine, warning, _ := strings.Cut(out, "\n")
+	wantGateWarning := "gate_constant fact #" + itoa(factID) + " flags a non-read-only intent on a gated route"
+	if want := "warning: " + wantGateWarning + "; intent declares no capability gains (shadow capability ledger #613)"; warning != want {
+		t.Errorf("unexpected shadow warning: got %q, want %q", warning, want)
+	}
+	createdID, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(firstLine, "intent created: ")), 10, 64)
+	if err != nil || createdID <= 0 {
+		t.Fatalf("parse intent id from %q: %v", out, err)
+	}
+	node, err := store.GetNode(createdID)
+	if err != nil || node == nil {
+		t.Fatalf("GetNode(%d): found=%t error=%v", createdID, node != nil, err)
+	}
+	var payload struct {
+		GateWarning string `json:"gate_constant_shadow_warning"`
+	}
+	if err := json.Unmarshal(node.Payload, &payload); err != nil {
+		t.Fatalf("decode intent payload: %v", err)
+	}
+	if payload.GateWarning != wantGateWarning {
+		t.Errorf("unexpected stored gate warning: got %q, want %q", payload.GateWarning, wantGateWarning)
 	}
 
 	// 5. Higher threshold (8) triggers ErrSweepLoopDetected.

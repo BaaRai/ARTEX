@@ -537,6 +537,85 @@ func OnRequest(req *Request) error {
 	}
 }
 
+func TestEqualityTypedNil(t *testing.T) {
+	src := `package hook
+import "encoding/json"
+func mark(b bool) string {
+	if b {
+		return "T"
+	}
+	return "F"
+}
+func OnRequest(req *Request) error {
+	var m map[string]any
+	var b []byte
+	var s []any
+	emptyMap := make(map[string]any)
+	emptyBytes := []byte{}
+	emptySlice := []any{}
+	missingHdr := req.Headers["X-Missing"]
+	presentHdr := req.Headers["X-Present"]
+	decoded, err := json.Decode([]byte("null"))
+	if err != nil {
+		return err
+	}
+	assertedMap, _ := decoded.(map[string]any)
+	out := mark(m == nil) +
+		mark(nil == m) +
+		mark(m != nil) +
+		mark(b == nil) +
+		mark(s == nil) +
+		mark(req.Body == nil) +
+		mark(missingHdr == nil) +
+		mark(assertedMap == nil) +
+		mark(emptyMap == nil) +
+		mark(emptyBytes == nil) +
+		mark(emptySlice == nil) +
+		mark(presentHdr == nil)
+	if m == nil {
+		m = make(map[string]any)
+	}
+	m["ok"] = true
+	req.SetHeader("X-Nil", out)
+	return nil
+}`
+	prog, err := Compile("request", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{
+		Headers: map[string][]string{"X-Present": {"yes"}},
+		Body:    nil,
+	}
+	if err := prog.RunRequest(context.Background(), req, RunOptions{}); err != nil {
+		t.Fatalf("RunRequest with nil Body: %v", err)
+	}
+	if got := req.Headers["X-Nil"][0]; got != "TTFTTTTTFFFF" {
+		t.Fatalf("X-Nil (nil Body) = %q, want TTFTTTTTFFFF", got)
+	}
+
+	reqEmpty := &Request{
+		Headers: map[string][]string{"X-Present": {"yes"}},
+		Body:    []byte{},
+	}
+	if err := prog.RunRequest(context.Background(), reqEmpty, RunOptions{}); err != nil {
+		t.Fatalf("RunRequest with empty Body: %v", err)
+	}
+	if got := reqEmpty.Headers["X-Nil"][0]; got != "TTFTTFTTFFFF" {
+		t.Fatalf("X-Nil (empty Body) = %q, want TTFTTFTTFFFF", got)
+	}
+
+	if !valuesEqual((*Request)(nil), nil) || !valuesEqual(nil, (*Request)(nil)) {
+		t.Fatal("typed nil *Request should equal nil")
+	}
+	if !valuesEqual((*Response)(nil), nil) || !valuesEqual(nil, (*Response)(nil)) {
+		t.Fatal("typed nil *Response should equal nil")
+	}
+	if valuesEqual(&Request{}, nil) || valuesEqual(&Response{}, nil) {
+		t.Fatal("non-nil *Request/*Response should not equal nil")
+	}
+}
+
 func TestJSONMarshalChecksSizeBeforeEncoding(t *testing.T) {
 	const imports = "package hook\nimport (\"encoding/json\"; \"strconv\"; \"strings\")\n"
 	req := func() *Request {

@@ -1083,9 +1083,34 @@ func valueLen(v any) int {
 	return 0
 }
 
+func isNilValue(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case []byte:
+		return x == nil
+	case []any:
+		return x == nil
+	case []string:
+		return x == nil
+	case map[string]any:
+		return x == nil
+	case map[string][]string:
+		return x == nil
+	case *Request:
+		return x == nil
+	case *Response:
+		return x == nil
+	}
+	return false
+}
+
 func valuesEqual(a, b any) bool {
-	if a == nil || b == nil {
-		return a == b
+	if a == nil {
+		return isNilValue(b)
+	}
+	if b == nil {
+		return isNilValue(a)
 	}
 	if isFloat(a) || isFloat(b) {
 		af, aok := toFloat(a)

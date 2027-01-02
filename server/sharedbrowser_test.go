@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -259,6 +260,43 @@ func TestSharedBrowserArgsProxyBypassListLoopback(t *testing.T) {
 		for _, a := range withoutProxy {
 			if strings.HasPrefix(a, "--proxy-server=") || strings.HasPrefix(a, "--proxy-bypass-list=") {
 				t.Fatalf("headed=%v unexpected proxy flag without proxy: %v", headed, withoutProxy)
+			}
+		}
+	}
+}
+
+// The UDP switches go with a configured proxy and only with one. Each is passed
+// exactly once: Chromium reads only the last occurrence of a switch, so a second
+// --disable-features would drop the first one.
+func TestSharedBrowserArgsDisableUDPWithProxy(t *testing.T) {
+	t.Parallel()
+	want := map[string]string{
+		"--webrtc-ip-handling-policy": "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+		"--disable-quic":              "--disable-quic",
+		"--disable-features":          "--disable-features=WebRtcHideLocalIpsWithMdns",
+	}
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		for _, headed := range []bool{false, true} {
+			for _, proxy := range []string{"http://127.0.0.1:9999", ""} {
+				args := sharedBrowserArgs("/data/browser-profiles/task-7", proxy, "spki", goos, headed)
+				got := map[string][]string{}
+				for _, a := range args {
+					name, _, _ := strings.Cut(a, "=")
+					if _, ok := want[name]; ok {
+						got[name] = append(got[name], a)
+					}
+				}
+				for name, arg := range want {
+					if proxy == "" {
+						if len(got[name]) != 0 {
+							t.Errorf("%s headed=%v: unexpected %v without a proxy", goos, headed, got[name])
+						}
+						continue
+					}
+					if !slices.Equal(got[name], []string{arg}) {
+						t.Errorf("%s headed=%v: %s = %v, want exactly one %q", goos, headed, name, got[name], arg)
+					}
+				}
 			}
 		}
 	}

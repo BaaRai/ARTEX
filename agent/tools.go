@@ -2530,49 +2530,62 @@ func containsStandaloneIdent(s, ident string) bool {
 }
 
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
+	id, _, err := t.addOneIntentWithWarnings(it)
+	return id, err
+}
+
+func (t *ToolSet) addOneIntentWithWarnings(it intentItem) (int64, string, error) {
 	if err := validateIntentSummary(it.Summary, !t.coverageDisabled); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if containsPrivateIntentWorkspace(it.Summary) {
-		return 0, errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use /workspace/main/uploads/<file> for uploaded task files, ../shared/<file> for shared task files, or remove the private path from the worker instructions")
+		return 0, "", errors.New("intent summary names a private workspace directory (/workspace/main or /workspace/i<N>); use /workspace/main/uploads/<file> for uploaded task files, ../shared/<file> for shared task files, or remove the private path from the worker instructions")
 	}
 	anchors, err := parseIntentAssetIDs(it.AssetIDs)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	parents, err := parseIntentParentIDs(it.ParentIDs)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if _, err := parseIntentHypothesisID(it.HypothesisID); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	reopenedHypothesisID, reopenHypothesis, err := t.checkClosedHypothesis(it)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := t.checkActiveLeaseForNewIntent(it); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	gateWarn, err := t.checkGateConstantIntent(it)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	capWarn, err := t.checkIntentCapabilities(it)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
+	warnings := make([]string, 0, 2)
+	if gateWarn != "" {
+		warnings = append(warnings, gateWarn)
+	}
+	if capWarn != "" {
+		warnings = append(warnings, capWarn)
+	}
+	intentWarn := strings.Join(warnings, "; ")
 	// Validate anchors first (before creating the node, so a bad anchor leaves no orphan intent).
 	for _, pidv := range parents {
 		n, err := t.ts.GetNodeWithSources(pidv)
 		if err != nil || n == nil {
-			return 0, fmt.Errorf("parent_id %d does not exist in this task or directly related tasks: parent_ids must be ids of existing [fact/finding] nodes; leave parent_ids empty for a top-level brand-new direction", pidv)
+			return 0, "", fmt.Errorf("parent_id %d does not exist in this task or directly related tasks: parent_ids must be ids of existing [fact/finding] nodes; leave parent_ids empty for a top-level brand-new direction", pidv)
 		}
 		if n.Kind != db.KindFact && n.Kind != db.KindFinding {
-			return 0, fmt.Errorf("parent_id %d is a %q node and cannot anchor an intent: intents can only anchor on confirmed [fact/finding] nodes, not on intents/goals/hints; leave parent_ids empty for a top-level brand-new direction", pidv, n.Kind)
+			return 0, "", fmt.Errorf("parent_id %d is a %q node and cannot anchor an intent: intents can only anchor on confirmed [fact/finding] nodes, not on intents/goals/hints; leave parent_ids empty for a top-level brand-new direction", pidv, n.Kind)
 		}
 		if err := checkIntentParent(n); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
 	priority := it.Priority
@@ -2584,7 +2597,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if t.as != nil && len(anchors) > 0 {
 		hits, err := t.as.CheckAssetsIntercept(t.taskID, anchors)
 		if err != nil {
-			return 0, fmt.Errorf("asset interception check failed: %w", err)
+			return 0, "", fmt.Errorf("asset interception check failed: %w", err)
 		}
 		if len(hits) > 0 {
 			var b strings.Builder
@@ -2592,14 +2605,14 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			for _, h := range hits {
 				fmt.Fprintf(&b, "\n - %s", h.Describe())
 			}
-			return 0, fmt.Errorf("%s", b.String())
+			return 0, "", fmt.Errorf("%s", b.String())
 		}
 	}
 	// Duplicate dispatch: refuse a direction an in-flight intent already
 	// covers (#1193). Prompt-only dedup let the planner run two workers
 	// on the same PoC; the server now enforces it.
 	if err := t.checkDuplicateIntent(it); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	payload := map[string]any{"summary": it.Summary}
 	if it.NotBefore != "" {
@@ -2634,7 +2647,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, origin)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if reopenHypothesis != nil {
 		reopenHypothesis()
@@ -2652,20 +2665,33 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			_ = t.ts.Link(origin, db.RelDerivedFrom, id)
 		}
 	}
-	return id, nil
+	return id, intentWarn, nil
 }
 
 const addIntentToolDescription = "Generate [exploration directions] into the frontier and link them into the exploration graph. An intent is an open exploration direction, not a fixed type — describe freely in one summary sentence what to explore/verify/exploit.\n" +
 	"★Batch preferred: put multiple new directions filtered in one round into the intents array in a single submission (saves round trips vs. one call per item). Returns an ids array, same length and order as intents (failed items get id=0, details in errors). For a single intent, omit intents and pass the top-level summary.\n" +
 	"Future-scheduled work: when an action must wait for a future time or service window, set not_before instead of creating a worker intent that sleeps or polls until the time arrives. Before adding one, reuse an existing matching future intent instead of duplicating it. Worker runs have a fixed wall-clock budget; sleeping consumes it and ends as exhausted. Call report_planning_wait citing the scheduled intent only when no ready or running work remains.\n" +
-	"Stateful targets: check mutation_leases / lease_status before dispatching a competing mutating intent on an already-leased host (prefer read-only work, wait, or kill_work if stale)."
+	"Stateful targets: check mutation_leases / lease_status before dispatching a competing mutating intent on an already-leased host (prefer read-only work, wait, or kill_work if stale)." +
+	"Capability ledger: every intent item must declare gains: an array of capability fact ids from graph_overview or {\"verb\":\"...\",\"object\":\"...\"} objects describing the capability it aims to acquire. Add consumes when the intent depends on an existing capability. Omitting gains triggers a shadow warning and is rejected in strict mode. Example batch item: {\"summary\":\"Inspect the fixture response\",\"asset_ids\":[1],\"gains\":[{\"verb\":\"read\",\"object\":\"fixture\"}]}."
 
 const addIntentNotBeforeDescription = "Optional RFC3339 timestamp with timezone; the intent is not dispatched before it is due. Use this for future time/window waits (checkpoints, service-hours gates, rate windows) instead of sleeping or polling inside a worker intent. Reuse an existing matching future intent; call report_planning_wait citing it (and other real prerequisites) only when no ready or running work remains."
 
 func (t *ToolSet) addIntent() actool.CoreTool {
 	return t.writeExpToolRaw("add_intent", addIntentToolDescription,
 		obj(map[string]any{
-			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
+			"intents": map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each item requires summary and gains and supports asset_ids/parent_ids/priority/gains/consumes/hypothesis_id/new_evidence/reopen_reason/not_before/wait_for_lease. The returned ids match this array in length and order.", "items": obj(map[string]any{
+				"summary":        str("one sentence describing this exploration direction: what to do + why"),
+				"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "target asset ids for this direction"},
+				"not_before":     str(addIntentNotBeforeDescription),
+				"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "confirmed fact/finding node ids this direction is synthesized from"},
+				"priority":       intp("priority 0-10, default 5"),
+				"hypothesis_id":  idp("optional hypothesis node id this intent tests"),
+				"new_evidence":   str("required when reopening a closed hypothesis"),
+				"reopen_reason":  str("required when reopening a closed hypothesis"),
+				"gains":          map[string]any{"type": "array", "description": "capabilities this intent aims to acquire (existing capability fact ids or {verb,object} objects); required per intent", "items": map[string]any{}},
+				"consumes":       map[string]any{"type": "array", "description": "capabilities this intent depends on (existing capability fact ids or {verb,object} objects)", "items": map[string]any{}},
+				"wait_for_lease": map[string]any{"type": "boolean"},
+			}, "summary", "gains")},
 			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
 			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
 			"not_before":     str(addIntentNotBeforeDescription),
@@ -2703,10 +2729,12 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
+			warnings := map[string]string{}
+			lastWarning := ""
 			createdAny := false
 			assetAnchorErr := false
 			for i, it := range items {
-				id, err := t.addOneIntent(it)
+				id, warn, err := t.addOneIntentWithWarnings(it)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					if isIntentAssetAnchorError(err) {
@@ -2716,6 +2744,10 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				}
 				ids[i] = id
 				createdAny = true
+				if warn != "" {
+					warnings[strconv.Itoa(i)] = warn
+					lastWarning = warn
+				}
 			}
 
 			// A human drops an intent directly via the main agent → if the task is done
@@ -2744,11 +2776,18 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 					}
 					return actool.Errorf(e), nil
 				}
-				return actool.Text(fmt.Sprintf("intent created: %d", ids[0])), nil
+				text := fmt.Sprintf("intent created: %d", ids[0])
+				if lastWarning != "" {
+					text += "\nwarning: " + lastWarning
+				}
+				return actool.Text(text), nil
 			}
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			if len(warnings) > 0 {
+				out["warnings"] = warnings
 			}
 			if assetHint != "" {
 				// JSON keys marshal alphabetically, so "available_task_assets" sorts
