@@ -139,7 +139,12 @@ type ChatBridgeApproval struct {
 // linearizable against a save: a save that commits while the claim is
 // being decided is rechecked against the locked row and refuses the
 // claim, instead of the claim reading the old version from its snapshot
-// and sending under a configuration the operator just replaced. Any other
+// and sending under a configuration the operator just replaced. The
+// recorded bridge pause is rechecked the same way, in the claim source
+// and again in the re-arm condition: a caller that read no pause before
+// its tick, then waited on the bridge lock while a peer instance
+// recorded a rate-limit pause, is refused for both a first claim and a
+// retry instead of dispatching another push inside the pause. Any other
 // existing row (open, sent, spent, decided or expired) is left untouched
 // and created is false.
 // attempts is
@@ -152,7 +157,7 @@ INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message
 SELECT $1, $2, $3, $4, $5, $6
 FROM intercept_pending p
 JOIN chat_bridges b ON b.kind=$1 AND b.enabled AND b.config_version=$9
-WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p, b
+WHERE p.id=$3 AND p.status='pending' AND (b.approval_cooldown_until IS NULL OR b.approval_cooldown_until <= NOW()) FOR SHARE OF p, b
 ON CONFLICT (kind, chat_id, pending_id) DO UPDATE SET
   nonce_hash=EXCLUDED.nonce_hash,
   message_text=EXCLUDED.message_text,
@@ -169,6 +174,7 @@ WHERE chat_bridge_approvals.closed_by='send-failed'
   AND chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')
   AND (chat_bridge_approvals.send_retry_at IS NULL OR chat_bridge_approvals.send_retry_at <= NOW())
   AND EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')
+  AND EXISTS (SELECT 1 FROM chat_bridges b WHERE b.kind=chat_bridge_approvals.kind AND (b.approval_cooldown_until IS NULL OR b.approval_cooldown_until <= NOW()))
 RETURNING id, send_attempts`, kind, chatID, pendingID, nonceHash, text, expires, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds(), configVersion).Scan(&id, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, false, nil

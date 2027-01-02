@@ -99,7 +99,7 @@ func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 			t.Errorf("ToPush query missing %q:\n%s", want, toPush)
 		}
 	}
-	for _, want := range []string{"DO UPDATE", "nonce_hash=EXCLUDED.nonce_hash", "closed_at=NULL", "closed_by=''", "send_retry_at=NULL", "send_attempts=chat_bridge_approvals.send_attempts+1", "closed_by='send-failed'", "message_id=''", "chat_bridge_approvals.send_attempts - chat_bridge_approvals.send_attempts_refunded < $7", "chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')", "chat_bridge_approvals.send_retry_at IS NULL OR chat_bridge_approvals.send_retry_at <= NOW()", "EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')", "JOIN chat_bridges b ON b.kind=$1 AND b.enabled AND b.config_version=$9", "WHERE p.id=$3 AND p.status='pending' FOR SHARE OF p, b", "RETURNING id, send_attempts"} {
+	for _, want := range []string{"DO UPDATE", "nonce_hash=EXCLUDED.nonce_hash", "closed_at=NULL", "closed_by=''", "send_retry_at=NULL", "send_attempts=chat_bridge_approvals.send_attempts+1", "closed_by='send-failed'", "message_id=''", "chat_bridge_approvals.send_attempts - chat_bridge_approvals.send_attempts_refunded < $7", "chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')", "chat_bridge_approvals.send_retry_at IS NULL OR chat_bridge_approvals.send_retry_at <= NOW()", "EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')", "JOIN chat_bridges b ON b.kind=$1 AND b.enabled AND b.config_version=$9", "WHERE p.id=$3 AND p.status='pending' AND (b.approval_cooldown_until IS NULL OR b.approval_cooldown_until <= NOW()) FOR SHARE OF p, b", "EXISTS (SELECT 1 FROM chat_bridges b WHERE b.kind=chat_bridge_approvals.kind AND (b.approval_cooldown_until IS NULL OR b.approval_cooldown_until <= NOW()))", "RETURNING id, send_attempts"} {
 		if !strings.Contains(create, want) {
 			t.Errorf("Create query missing %q:\n%s", want, create)
 		}
@@ -686,6 +686,128 @@ func TestChatBridgeApprovalClaimLocksBridge(t *testing.T) {
 	var rows int
 	if err := d.QueryRow(`SELECT count(*) FROM chat_bridge_approvals WHERE kind=$1 AND pending_id=$2`, kind, pending).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("approval rows after refused claim = %d %v, want 0", rows, err)
+	}
+}
+
+// TestChatBridgeApprovalClaimRechecksCooldown covers the claim against a
+// bridge pause a peer instance records while this instance is between its
+// cooldown read and its claim: the claim re-checks the recorded pause
+// under the bridge share lock it already holds, so a pause that commits
+// while the claim waits on that lock refuses the claim. Both a first
+// claim and a retry re-arm are refused, and neither spends an attempt.
+func TestChatBridgeApprovalClaimRechecksCooldown(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+	const kind = "t-bridge-approvals-cooldown-claim"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
+	br, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, Config: []byte(`{"bot_token":"A"}`), AllowedChats: []string{"100"}, ShareText: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := ChatBridgeConfigIdentity(kind, []byte(`{"bot_token":"A"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("chat bridge approval cooldown claim", "", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	if err := d.SetChatBridgeTask(ctx, kind, "100", "private", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	taskID := strconv.FormatInt(task.ID, 10)
+	newPending := func() int64 {
+		t.Helper()
+		id, err := d.CreateInterceptPending(0, 0, taskID, "worker-1", "bash", []byte(`{}`), "ask")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, id) })
+		return id
+	}
+	fresh := newPending()
+	retry := newPending()
+
+	// The retry pair already failed once and is past its backoff, so only
+	// the bridge pause can refuse its re-arm below.
+	retryID, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", retry, "hash-cooldown-retry-1", "text", time.Now().Add(time.Hour), br.ConfigVersion)
+	if err != nil || !created || attempts != 1 {
+		t.Fatalf("first retry-pair claim = created %v attempts %d err %v", created, attempts, err)
+	}
+	if ok, err := d.CloseChatBridgeApproval(ctx, retryID, attempts, "send-failed", 0, "", false); err != nil || !ok {
+		t.Fatalf("close retry pair = %v %v", ok, err)
+	}
+	if _, err := d.Exec(`UPDATE chat_bridge_approvals SET closed_at=NOW()-INTERVAL '1 minute', send_retry_at=NULL WHERE id=$1`, retryID); err != nil {
+		t.Fatal(err)
+	}
+
+	// claimUnderPeerPause runs a claim while a peer transaction holds the
+	// bridge row with a 60s pause written but uncommitted, then commits
+	// the pause. The claim must wait on the bridge lock and then refuse.
+	claimUnderPeerPause := func(pending int64, hash string) {
+		t.Helper()
+		tx, err := d.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`UPDATE chat_bridges SET approval_cooldown_until=NOW()+INTERVAL '60 seconds', approval_cooldown_identity=$2 WHERE kind=$1`, kind, identity); err != nil {
+			t.Fatal(err)
+		}
+		type claimResult struct {
+			created bool
+			err     error
+		}
+		done := make(chan claimResult, 1)
+		go func() {
+			_, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash, "text", time.Now().Add(time.Hour), br.ConfigVersion)
+			done <- claimResult{created, err}
+		}()
+		select {
+		case res := <-done:
+			_ = tx.Rollback()
+			t.Fatalf("claim of pending %d completed (created %v, err %v) while the pause was uncommitted", pending, res.created, res.err)
+		case <-time.After(500 * time.Millisecond):
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		res := <-done
+		if res.err != nil || res.created {
+			t.Fatalf("claim of pending %d after pause commit = created %v err %v, want no claim", pending, res.created, res.err)
+		}
+		// A claim against the now-committed pause is refused at once too.
+		if _, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, hash+"-again", "text", time.Now().Add(time.Hour), br.ConfigVersion); err != nil || created {
+			t.Fatalf("claim of pending %d during committed pause = created %v err %v, want no claim", pending, created, err)
+		}
+		if _, err := d.Exec(`UPDATE chat_bridges SET approval_cooldown_until=NULL, approval_cooldown_identity='' WHERE kind=$1`, kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	claimUnderPeerPause(fresh, "hash-cooldown-fresh")
+	var rows int
+	if err := d.QueryRow(`SELECT count(*) FROM chat_bridge_approvals WHERE kind=$1 AND pending_id=$2`, kind, fresh).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("approval rows for refused first claim = %d %v, want 0", rows, err)
+	}
+
+	claimUnderPeerPause(retry, "hash-cooldown-retry-2")
+	var closedBy string
+	if err := d.QueryRow(`SELECT send_attempts, closed_by FROM chat_bridge_approvals WHERE id=$1`, retryID).Scan(&attempts, &closedBy); err != nil || attempts != 1 || closedBy != "send-failed" {
+		t.Fatalf("retry row after refused re-arm = attempts %d closed_by %q err %v, want 1 send-failed", attempts, closedBy, err)
+	}
+
+	// With no pause in force both claims go through, so the refusals
+	// above were the pause and nothing else.
+	if _, _, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", fresh, "hash-cooldown-fresh-ok", "text", time.Now().Add(time.Hour), br.ConfigVersion); err != nil || !created {
+		t.Fatalf("first claim after pause cleared = created %v err %v", created, err)
+	}
+	if _, attempts, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", retry, "hash-cooldown-retry-ok", "text", time.Now().Add(time.Hour), br.ConfigVersion); err != nil || !created || attempts != 2 {
+		t.Fatalf("re-arm after pause cleared = created %v attempts %d err %v", created, attempts, err)
 	}
 }
 
