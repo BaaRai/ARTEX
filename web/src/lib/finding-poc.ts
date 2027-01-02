@@ -109,10 +109,7 @@ export function summarizePoCBundle(bundle: Pick<PoCBundle, "completeness" | "ste
     requiredParams,
     optionalParams,
     canVerifyReplay:
-      bundle.completeness !== "narrative_only" &&
-      steps.length > 0 &&
-      nonReplayableStepCount === 0 &&
-      hasProofBearing,
+      bundle.completeness !== "narrative_only" && steps.length > 0 && nonReplayableStepCount === 0 && hasProofBearing,
   };
 }
 
