@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -32,13 +33,21 @@ type ExternalExchange struct {
 // indistinguishable from proxy-captured ones on the Traffic page and in
 // full-text search.
 func (t *Traffic) RecordExternal(e ExternalExchange) error {
-	u, err := url.Parse(e.URL)
-	if err != nil || u.Host == "" {
-		return fmt.Errorf("invalid url %q", e.URL)
+	rawURL := strings.TrimSpace(e.URL)
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid url: failed to parse")
 	}
+	if u.Hostname() == "" || !slices.Contains([]string{"http", "https", "ws", "wss"}, strings.ToLower(u.Scheme)) {
+		return fmt.Errorf("invalid url: unsupported scheme or missing host")
+	}
+	// Strip URL userinfo (user:pass@) before storing, indexing, or logging,
+	// matching ImportHAR and the asset store.
+	u.User = nil
+	cleanURL := u.String()
 	method := strings.ToUpper(strings.TrimSpace(e.Method))
 	if method == "" {
-		return fmt.Errorf("empty method for %q", e.URL)
+		return fmt.Errorf("empty method for %q", cleanURL)
 	}
 	if !httpguts.ValidHeaderFieldName(method) {
 		return fmt.Errorf("invalid method %q", e.Method)
@@ -48,6 +57,9 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	}
 	if err := validateExternalHeaders(e.ResponseHeaders); err != nil {
 		return err
+	}
+	if e.Status < 0 || e.Status > 999 {
+		return fmt.Errorf("invalid status %d", e.Status)
 	}
 	status := e.Status
 	if status == 0 {
@@ -72,8 +84,8 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	now := time.Now()
 	id := t.newExchangeID(now)
 
-	if err := t.insertExchange(id, now.Unix(), host, method, db.TemplatePath(u.EscapedPath()), u.String(), status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB); err != nil {
-		slog.Error("[traffic] failed to ingest external exchange", "url", u.String(), "err", err)
+	if err := t.insertExchange(id, now.Unix(), host, method, db.TemplatePath(u.EscapedPath()), cleanURL, status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB); err != nil {
+		slog.Error("[traffic] failed to ingest external exchange", "url", cleanURL, "err", err)
 		return err
 	}
 	return nil
