@@ -115,34 +115,36 @@ func assetCompressible(ctype string) bool {
 func gzipAccepted(r *http.Request) bool {
 	gzipSet, wildcardSet := false, false
 	gzipQ, wildcardQ := 0.0, 0.0
-	for part := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
-		fields := strings.Split(strings.TrimSpace(part), ";")
-		coding := strings.ToLower(strings.TrimSpace(fields[0]))
-		if coding != "gzip" && coding != "*" {
-			continue
-		}
-		q := 1.0
-		valid := true
-		for _, attr := range fields[1:] {
-			attr = strings.TrimSpace(attr)
-			if len(attr) >= 2 && (attr[0] == 'q' || attr[0] == 'Q') && attr[1] == '=' {
-				v, err := strconv.ParseFloat(strings.TrimSpace(attr[2:]), 64)
-				if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
-					valid = false
-					break
-				}
-				q = v
+	for _, raw := range r.Header.Values("Accept-Encoding") {
+		for part := range strings.SplitSeq(raw, ",") {
+			fields := strings.Split(strings.TrimSpace(part), ";")
+			coding := strings.ToLower(strings.TrimSpace(fields[0]))
+			if coding != "gzip" && coding != "*" {
+				continue
 			}
-		}
-		if !valid {
-			continue
-		}
-		if coding == "gzip" {
-			gzipSet = true
-			gzipQ = q
-		} else {
-			wildcardSet = true
-			wildcardQ = q
+			q := 1.0
+			valid := true
+			for _, attr := range fields[1:] {
+				attr = strings.TrimSpace(attr)
+				if len(attr) >= 2 && (attr[0] == 'q' || attr[0] == 'Q') && attr[1] == '=' {
+					v, err := strconv.ParseFloat(strings.TrimSpace(attr[2:]), 64)
+					if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+						valid = false
+						break
+					}
+					q = v
+				}
+			}
+			if !valid {
+				continue
+			}
+			if coding == "gzip" {
+				gzipSet = true
+				gzipQ = q
+			} else {
+				wildcardSet = true
+				wildcardQ = q
+			}
 		}
 	}
 	if gzipSet {
