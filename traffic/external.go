@@ -35,8 +35,11 @@ type ExternalExchange struct {
 func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	rawURL := strings.TrimSpace(e.URL)
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Hostname() == "" || !slices.Contains([]string{"http", "https", "ws", "wss"}, strings.ToLower(u.Scheme)) {
-		return fmt.Errorf("invalid url %q", redactURLUserinfo(e.URL))
+	if err != nil {
+		return fmt.Errorf("invalid url: failed to parse")
+	}
+	if u.Hostname() == "" || !slices.Contains([]string{"http", "https", "ws", "wss"}, strings.ToLower(u.Scheme)) {
+		return fmt.Errorf("invalid url: unsupported scheme or missing host")
 	}
 	// Strip URL userinfo (user:pass@) before storing, indexing, or logging,
 	// matching ImportHAR and the asset store.

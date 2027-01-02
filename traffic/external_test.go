@@ -309,4 +309,19 @@ func TestRecordExternalRedactsURLUserinfo(t *testing.T) {
 	if strings.Contains(emptyMethodErr.Error(), secret) || strings.Contains(emptyMethodErr.Error(), "alice") {
 		t.Fatalf("empty-method error leaked URL userinfo: %q", emptyMethodErr.Error())
 	}
+	for _, raw := range []string{
+		"alice:" + secret + "@creds.example.com/%zz",
+		"http://alice:" + secret + "@creds.example.com/%zz",
+	} {
+		malformedErr := tr.RecordExternal(ExternalExchange{
+			Method: "GET",
+			URL:    raw,
+		})
+		if malformedErr == nil {
+			t.Fatalf("expected error for malformed URL %q", raw)
+		}
+		if strings.Contains(malformedErr.Error(), secret) || strings.Contains(malformedErr.Error(), "alice") {
+			t.Fatalf("parse error leaked URL userinfo: %q", malformedErr.Error())
+		}
+	}
 }
