@@ -2,8 +2,11 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -106,6 +109,12 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install --ignore-requires-python /tmp/pkg"},
 		{"install", "pip install --prefix '/opt path' /tmp/pkg"},
 		{"install", "pip install --report='/tmp/report.json' /tmp/pkg"},
+		{"install", "pip install -v ./sdk"},
+		{"install", "pip install -vv ./sdk"},
+		{"install", "pip install -qq ./sdk"},
+		{"install", "pip install -Uq ./sdk"},
+		{"install", "pip3 install -vvv --no-deps -Uq /tmp/pkg"},
+		{"install", "pip install '-vv' './sdk'"},
 		{"helper", "credential_process = /workspace/helper"},
 		{"helper", "ssh -oProxyCommand=nc h"},
 		{"helper", "ssh -o ProxyCommand=nc h"},
@@ -155,6 +164,13 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install requests | tee ./log"},
 		{"install", "pip install requests\n./sdk"},
 		{"install", "pip install -I requests"},
+		{"install", "pip install requests~=2.0"},
+		{"install", "pip install -vv requests"},
+		{"install", "pip install -Uq requests~=2.0"},
+		{"install", "pip install -vv --prefix /opt requests"},
+		{"install", "pip install -qq --report ./report.json requests"},
+		{"install", "pip install -Uq requests && echo ./sdk"},
+		{"install", "pip install -vv"},
 		{"install", "npm install lodash"},
 		{"helper", "kubectl exec pod -- id"},
 		{"helper", "git checkout main"},
@@ -364,4 +380,111 @@ func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) 
 	if n != 0 {
 		t.Fatalf("install v8 recreated a deleted rule: %d rows", n)
 	}
+}
+
+// The v9 rewrite finds a row by its exact text, so the v8 text must stay what
+// v0.7.3 stored. When this hash changes, the pattern was edited without freezing
+// the previous one.
+func TestInstallV8PatternIsTheReleasedText(t *testing.T) {
+	t.Parallel()
+	const released = "5502b4ecf55c19534e5fdf27423eceed52deb17a42d633752a6c685ca41cc953"
+	sum := sha256.Sum256([]byte(v8ArtifactPackageInstallPattern))
+	if got := hex.EncodeToString(sum[:]); got != released {
+		t.Fatalf("v8 install pattern hash = %s, want %s", got, released)
+	}
+	if v8ArtifactPackageInstallPattern == artifactPackageInstallPattern {
+		t.Fatal("the v8 text equals the current pattern")
+	}
+}
+
+// A database that stored the v8 install text gets the current pattern at the
+// next start. Everything the operator changed stays: an edited pattern, the
+// enabled state, the message, and a deleted rule.
+func TestSeedDefaultInterceptRulesInstallV9UpgradesExistingDB(t *testing.T) {
+	t.Parallel()
+	dsn, d := openScratchMigratedDBWithDSN(t, "install-v9")
+	const name = "[built-in] Install from a target path or index"
+	const key = "intercept_default_rules_install_v9"
+	type row struct {
+		pattern, message string
+		enabled          bool
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := d.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func() []row {
+		t.Helper()
+		res, err := d.Query(`SELECT pattern, message, enabled FROM intercept_rules WHERE name=$1`, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Close()
+		var out []row
+		for res.Next() {
+			var r row
+			if err := res.Scan(&r.pattern, &r.message, &r.enabled); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r)
+		}
+		if err := res.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	start := func() {
+		t.Helper()
+		again, err := Open(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := again.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(what string, expected ...row) {
+		t.Helper()
+		if got := rows(); !slices.Equal(got, expected) {
+			t.Fatalf("%s: rows = %+v, want %+v", what, got, expected)
+		}
+	}
+
+	fresh := rows()
+	if len(fresh) != 1 || fresh[0].pattern != artifactPackageInstallPattern || !fresh[0].enabled {
+		t.Fatalf("fresh install rows = %+v", fresh)
+	}
+	message := fresh[0].message
+
+	exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, v8ArtifactPackageInstallPattern, name)
+	exec(`DELETE FROM settings WHERE key=$1`, key)
+	start()
+	want("v8 text", row{artifactPackageInstallPattern, message, true})
+	start()
+	want("second start", row{artifactPackageInstallPattern, message, true})
+
+	// The rewrite runs once: an operator who puts the v8 text back keeps it.
+	exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, v8ArtifactPackageInstallPattern, name)
+	start()
+	want("v8 text after the rewrite", row{v8ArtifactPackageInstallPattern, message, true})
+
+	// Only the pattern moves; a disabled rule and an edited message stay.
+	exec(`UPDATE intercept_rules SET enabled=false, message='operator message' WHERE name=$1`, name)
+	exec(`DELETE FROM settings WHERE key=$1`, key)
+	start()
+	want("disabled rule", row{artifactPackageInstallPattern, "operator message", false})
+
+	for _, edited := range []string{`(?i)operator-edit`, v8ArtifactPackageInstallPattern + `|operator-edit`} {
+		exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, edited, name)
+		exec(`DELETE FROM settings WHERE key=$1`, key)
+		start()
+		want("edited pattern", row{edited, "operator message", false})
+	}
+
+	exec(`DELETE FROM intercept_rules WHERE name=$1`, name)
+	exec(`DELETE FROM settings WHERE key=$1`, key)
+	start()
+	want("deleted rule")
 }
