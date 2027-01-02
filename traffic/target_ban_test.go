@@ -623,6 +623,41 @@ func TestCancelBanCheckKeepsBanDue(t *testing.T) {
 	}
 }
 
+func TestOtherHealthyTargetExcludesBannedHostAndBareSelf(t *testing.T) {
+	t.Run("excludes active banned host until ban is lifted", func(t *testing.T) {
+		r := newBanRig(t)
+		const other = "api.example.test:443"
+
+		// Both banHost and other establish a healthy baseline.
+		r.quiet(banAnswer{host: other, route: "/", status: 200})
+
+		// Ban banHost; other is the only remaining healthy host.
+		started := r.stated("600")
+		if r.tr.OtherHealthyTarget(banTask, other) {
+			t.Fatal("OtherHealthyTarget returned true when the only other host is banned")
+		}
+
+		// Once the ban is lifted, banHost counts as another healthy target again.
+		r.now = started.Until
+		due := r.tr.DueBanChecks(banTask)
+		if len(due) != 1 {
+			t.Fatalf("due = %+v", due)
+		}
+		r.tr.FinishBanCheck(due[0], BanCheck{Status: 200})
+		if !r.tr.OtherHealthyTarget(banTask, other) {
+			t.Fatal("OtherHealthyTarget returned false after ban was lifted")
+		}
+	})
+
+	t.Run("excludes bare host without port stored by Observe", func(t *testing.T) {
+		tr := NewTargetHealthTracker()
+		tr.Observe(TargetHealthSample{TaskID: "t-bare", Host: "bare.example.test", StatusCode: 200})
+		if tr.OtherHealthyTarget("t-bare", "BARE.EXAMPLE.TEST") {
+			t.Fatal("OtherHealthyTarget counted the excluded bare host as another healthy target")
+		}
+	})
+}
+
 func TestBanNilTracker(t *testing.T) {
 	var tr *TargetHealthTracker
 	tr.RecheckBans("7")
