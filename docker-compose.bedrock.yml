@@ -1,0 +1,15 @@
+# Optional AWS environment forwarding for direct Amazon Bedrock (AWS IAM).
+# Add this overlay to each Compose command when using these AWS settings:
+#   docker compose -f docker-compose.yml -f docker-compose.bedrock.yml up -d
+#   docker compose -f docker-compose.ghcr.yml -f docker-compose.bedrock.yml up -d
+services:
+  artex:
+    environment:
+      AWS_REGION:
+      AWS_PROFILE:
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_SESSION_TOKEN:
+      AWS_ROLE_ARN:
+      AWS_ROLE_SESSION_NAME:
+      AWS_WEB_IDENTITY_TOKEN_FILE:

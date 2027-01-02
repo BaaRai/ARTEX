@@ -111,14 +111,14 @@ test("compatible catalog presets offer an optional official base URL only when b
   }
   const deepseek = reduce([pick]);
   assert.equal(suggestedBaseUrlFor(deepseek.form), "https://api.deepseek.com/v1");
-  for (const format of ["ollama", "bedrock-gateway", "anthropic", "openai-responses"]) {
+  for (const format of ["ollama", "bedrock", "bedrock-gateway", "anthropic", "openai-responses"]) {
     const switched = reduce([{ type: "formFieldChanged", patch: { format } }], deepseek);
     assert.equal(suggestedBaseUrlFor(switched.form), undefined);
   }
 });
 
 test("local and Bedrock deployments only use a public context when explicitly accepted", () => {
-  for (const format of ["ollama", "bedrock-gateway"]) {
+  for (const format of ["ollama", "bedrock", "bedrock-gateway"]) {
     const change = { type: "formFieldChanged", patch: { format } };
     for (const state of [reduce([pick, change]), reduce([change, pick])]) {
       assert.equal(state.form.format, format);

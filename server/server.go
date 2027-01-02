@@ -143,7 +143,10 @@ type Server struct {
 
 	readyPG readyCache
 
-	llmReloadMu sync.Mutex // serializes configuration reads through global publication
+	llmReloadOnce sync.Once
+	llmReload     chan struct{} // one-slot admission serializes configuration reads through global publication
+
+	bedrockAWSCredentials *agent.BedrockAWSCredentials // captured before startup environment scrubbing
 
 	cfgMu     sync.Mutex
 	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
@@ -317,6 +320,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	for _, o := range opts {
 		o(s)
 	}
+	// The archive store can also use the AWS default chain. Build it before
+	// dropping AWS credential variables, then build LLM providers after the scrub.
+	s.initTaskArchiveStore()
+	if s.scrubSecrets {
+		s.bedrockAWSCredentials = captureAndScrubBedrockAWSEnv(ctx, m.pg.ListProfilesContext)
+	}
 	if s.sharedBrowserOn && s.sharedBrowserHeaded && strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
 	}
@@ -467,7 +476,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	} else {
 		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
 	}
-	s.initTaskArchiveStore()
 	// Startup env readers have now run (NewManager for the DSN, the LLM provider
 	// and archive store for their credentials). Drop the secrets before anything
 	// below can spawn a child process:
@@ -845,22 +853,41 @@ func (s *Server) currentLLMConfig() (agent.Config, bool) {
 }
 
 func (s *Server) reloadLLM(load func() (agent.Config, bool)) (agent.Config, bool, error) {
+	return s.reloadLLMWithContext(context.Background(), load)
+}
+
+func (s *Server) reloadLLMWithContext(ctx context.Context, load func() (agent.Config, bool)) (agent.Config, bool, error) {
 	// Take the snapshot inside the lock. An earlier save can resume after a
 	// later one has committed, so locking only the final assignment is too late.
-	s.llmReloadMu.Lock()
-	defer s.llmReloadMu.Unlock()
+	s.llmReloadOnce.Do(func() {
+		s.llmReload = make(chan struct{}, 1)
+		s.llmReload <- struct{}{}
+	})
+	select {
+	case <-ctx.Done():
+		return agent.Config{}, false, ctx.Err()
+	case <-s.llmReload:
+	}
+	defer func() { s.llmReload <- struct{}{} }()
+	if err := ctx.Err(); err != nil {
+		return agent.Config{}, false, err
+	}
 	cfg, ok := load()
 	if !ok {
 		return cfg, false, nil
 	}
-	return cfg, true, s.applyLLM(cfg)
+	return cfg, true, s.applyLLMWithContext(ctx, cfg)
 }
 
 // Report the reload separately from the committed edit. A deployment with no
 // active DB profile can keep using its environment configuration.
 func (s *Server) reapplyActiveProfile() string {
+	return s.reapplyActiveProfileWithContext(context.Background())
+}
+
+func (s *Server) reapplyActiveProfileWithContext(ctx context.Context) string {
 	status := "failed"
-	cfg, ok, err := s.reloadLLM(func() (agent.Config, bool) {
+	cfg, ok, err := s.reloadLLMWithContext(ctx, func() (agent.Config, bool) {
 		p, err := s.m.pg.ActiveProfile()
 		if err != nil {
 			log.Printf("[engine] read active profile failed: %v", err)
@@ -875,6 +902,9 @@ func (s *Server) reapplyActiveProfile() string {
 		return s.profileConfig(p)
 	})
 	if !ok {
+		if err != nil {
+			log.Printf("[engine] reapply active profile failed: %v", err)
+		}
 		return status
 	}
 	if err != nil {
@@ -923,6 +953,10 @@ func (s *Server) sharedPromptBudgetDedup() *llmrec.PromptBudgetDedup {
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
+	return s.applyLLMWithContext(context.Background(), cfg)
+}
+
+func (s *Server) applyLLMWithContext(ctx context.Context, cfg agent.Config) error {
 	// A configuration write may commit during a reload. Never publish a
 	// provider under a different profile's name or health ID.
 	s.provCacheMu.Lock()
@@ -945,13 +979,13 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 			if err != nil {
 				return err
 			}
-			entry := s.prepareProfileProvider(active, cfg)
+			entry := s.prepareProfileProviderWithContext(ctx, active, cfg)
 			if entry == nil {
 				return errors.New("could not build the active provider")
 			}
 			healthID, profName, direct = active.ID, active.Name, entry.prov
 			next = map[int64]*provEntry{active.ID: entry}
-			prov = s.poolForActive(active, direct, cfg, profs, next)
+			prov = s.poolForActiveWithContext(ctx, active, direct, cfg, profs, next)
 		}
 	}
 	if direct == nil {
@@ -964,7 +998,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 			return errors.New("active profile unavailable during reload")
 		}
 		// Environment settings do not have a profile cache key.
-		prov, err = s.guardModelConfig(cfg).NewProvider()
+		prov, err = s.guardModelConfig(cfg).NewProviderWithContext(ctx)
 		if err != nil {
 			return err
 		}
@@ -1163,6 +1197,10 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 // Reuse the limiter for an unchanged profile. Building a replacement must
 // not publish it while the rest of the pool is still being assembled.
 func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *provEntry {
+	return s.prepareProfileProviderWithContext(context.Background(), p, cfg)
+}
+
+func (s *Server) prepareProfileProviderWithContext(ctx context.Context, p *db.LLMProfile, cfg agent.Config) *provEntry {
 	s.provCacheMu.Lock()
 	previous := s.provByProfile[p.ID]
 	s.provCacheMu.Unlock()
@@ -1171,7 +1209,7 @@ func (s *Server) prepareProfileProvider(p *db.LLMProfile, cfg agent.Config) *pro
 	}
 	// Only the client is built from the guarded copy: the cached cfg stays equal
 	// to loadProfileConfig's, which applyLLM compares with the active profile.
-	prov, err := s.guardModelConfig(cfg).NewProvider()
+	prov, err := s.guardModelConfig(cfg).NewProviderWithContext(ctx)
 	if err != nil {
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", p.ID, err)
 		return nil
@@ -2184,7 +2222,10 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	// Validate the settings that will actually be saved, including affinity
 	// overrides that this legacy request cannot express.
 	cfg.Options, cfg.SessionHeaderKey = profile.Options, profile.SessionHeaderKey
-	if _, err := cfg.NewProvider(); err != nil {
+	cfg = cfg.WithBedrockAWSCredentials(s.bedrockAWSCredentials)
+	providerCtx, cancelProvider := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancelProvider()
+	if _, err := cfg.NewProviderWithContext(providerCtx); err != nil {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
@@ -2202,7 +2243,9 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	// Build the runtime provider from the complete persisted configuration.
 	// This also keeps global and profile-bound calls on the same settings.
-	cfg, ok, err := s.reloadLLM(s.loadLLMConfig)
+	reloadCtx, cancelReload := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancelReload()
+	cfg, ok, err := s.reloadLLMWithContext(reloadCtx, s.loadLLMConfig)
 	if !ok {
 		writeErr(w, 500, "saved provider is unavailable")
 		return
@@ -2435,6 +2478,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	defer transport.CloseIdleConnections()
 	cfg.HTTPTransport = transport
 	cfg.RedirectPolicy = guard
+	cfg = cfg.WithBedrockAWSCredentials(s.bedrockAWSCredentials)
 	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
 	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
 	// is a runtime concern.

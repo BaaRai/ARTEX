@@ -1,6 +1,15 @@
 package server
 
-import "os"
+import (
+	"context"
+	"log"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+)
 
 // secretEnv lists the credentials read from the environment only at startup:
 // ARTEX_PG_DSN and ARTEX_PG_PASSWORD by NewManager (the password is a separate
@@ -15,22 +24,69 @@ import "os"
 // OTEL_EXPORTER_OTLP_TRACES_HEADERS, which usually carry the collector's
 // Authorization header, before New.
 //
-// Without that override the AWS SDK's default chain reads the AWS_* names below
-// while the store is built (LoadDefaultConfig) and keeps what it needs: the static
-// keys, or the container endpoint and token and the web-identity role and token
-// file path it fetches credentials from later. Credentials that come from a shared
-// credentials or config file, or from the instance metadata service, are not in
-// the environment: the scrub does not hide them from child processes.
-var secretEnv = []string{
+// When direct Bedrock is configured at startup and an AWS credential variable
+// has a value, the server captures the AWS SDK credential cache before the scrub.
+// Region, profile, and shared-file settings remain outside the scrub list and
+// are reloaded for every provider build.
+var awsCredentialEnv = []string{
+	"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN",
+	"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+	"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+}
+
+var secretEnv = append([]string{
 	"ARTEX_PG_DSN", "ARTEX_PG_PASSWORD", "ARTEX_SECRET_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
 	"ARTEX_LLM_API_KEY", "ARTEX_LLM_CUSTOM_HEADERS",
 	"ARTEX_LLM_PROXY", "ARTEX_LLM_BASE_URL",
 	"ARTEX_ARCHIVE_S3_ACCESS_KEY_ID", "ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY", "ARTEX_ARCHIVE_S3_SESSION_TOKEN",
 	"ARTEX_JEPA_TOKEN",
 	"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
-	"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN",
-	"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
-	"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+}, awsCredentialEnv...)
+
+func hasAWSCredentialEnv() bool {
+	for _, name := range awsCredentialEnv {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func captureAndScrubBedrockAWSEnv(ctx context.Context, listProfiles func(context.Context) ([]*db.LLMProfile, error)) *agent.BedrockAWSCredentials {
+	defer func() {
+		for _, name := range awsCredentialEnv {
+			_ = os.Unsetenv(name)
+		}
+	}()
+	if !hasAWSCredentialEnv() {
+		return nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("ARTEX_LLM_PROVIDER")), string(agent.FormatBedrock)) {
+		profiles, err := listProfiles(ctx)
+		if err != nil {
+			log.Print("[engine] skipping startup AWS credential capture for Bedrock because saved LLM profiles could not be checked")
+			return nil
+		}
+		// Any saved profile can be used by a task or chat, including profiles
+		// excluded from the global failover pool.
+		if !slices.ContainsFunc(profiles, func(profile *db.LLMProfile) bool {
+			return profile.Format == string(agent.FormatBedrock)
+		}) {
+			return nil
+		}
+	}
+	// The SDK ignores empty values but uses whitespace as given. The role session
+	// name isn't secret, but STS rejects a blank one.
+	for _, name := range append([]string{"AWS_ROLE_SESSION_NAME"}, awsCredentialEnv...) {
+		if strings.TrimSpace(os.Getenv(name)) == "" {
+			_ = os.Unsetenv(name)
+		}
+	}
+	credentials, err := agent.LoadBedrockAWSCredentials(ctx)
+	if err != nil {
+		log.Printf("[engine] capture AWS credentials for Bedrock failed: %v", err)
+	}
+	return credentials
 }
 
 // ScrubSecretEnv removes secretEnv from the process environment once startup has

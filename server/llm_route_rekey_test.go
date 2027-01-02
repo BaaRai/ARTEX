@@ -218,6 +218,96 @@ func TestLegacyLLMKeylessRouteChanges(t *testing.T) {
 	}
 }
 
+func TestBlankKeyRouteChangeRejectsStaleBedrockProfile(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	s := New(t.Context(), m, t.TempDir(), t.TempDir(), t.TempDir())
+	profile := db.LLMProfile{Name: "t-stale-bedrock-route", Format: "bedrock", Model: "test.model"}
+	id, err := m.pg.SaveProfile(&profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+
+	// Route validation runs after the handler reads the keyless row. Use the
+	// resolver seam to commit the intervening save before the handler writes.
+	const newKey = "synthetic-new-key"
+	const newBase = "https://api.openai.com/v1"
+	s.modelLookupIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		_, err := m.pg.SaveProfile(&db.LLMProfile{
+			ID: id, Name: profile.Name, Format: "openai", Model: profile.Model, BaseURL: newBase, APIKey: newKey,
+		})
+		if err != nil {
+			t.Fatalf("intervening save: %v", err)
+		}
+		return llmTestResolver(ctx, host)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"id": id, "name": profile.Name, "format": "ollama", "model": profile.Model,
+		"base_url": "https://api.public.example/v1",
+	})
+	rec := httptest.NewRecorder()
+	s.pgSaveProfile(rec, httptest.NewRequest(http.MethodPost, "/api/llm/profiles", bytes.NewReader(body)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale blank-key save returned HTTP %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	stored, err := m.pg.ProfileByID(id)
+	if err != nil || stored == nil || stored.Format != "openai" || stored.BaseURL != newBase || stored.APIKey != newKey {
+		t.Fatalf("stale save did not preserve the intervening route and key (err %v)", err)
+	}
+}
+
+func TestBlankKeyRouteChangeRejectsNewOllamaKey(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	s := New(t.Context(), m, t.TempDir(), t.TempDir(), t.TempDir())
+	const oldBase = "https://api.original.example/v1"
+	const newKey = "synthetic-new-key"
+	profile := db.LLMProfile{Name: "t-stale-ollama-key", Format: "ollama", Model: "test.model", BaseURL: oldBase}
+	id, err := m.pg.SaveProfile(&profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+
+	// Add a key during route validation while leaving the original route intact.
+	s.modelLookupIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		keyed := profile
+		keyed.ID, keyed.APIKey = id, newKey
+		if _, err := m.pg.SaveProfile(&keyed); err != nil {
+			t.Fatalf("intervening save: %v", err)
+		}
+		return llmTestResolver(ctx, host)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"id": id, "name": profile.Name, "format": profile.Format, "model": profile.Model,
+		"base_url": "https://api.public.example/v1",
+	})
+	rec := httptest.NewRecorder()
+	s.pgSaveProfile(rec, httptest.NewRequest(http.MethodPost, "/api/llm/profiles", bytes.NewReader(body)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale blank-key save returned HTTP %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	stored, err := m.pg.ProfileByID(id)
+	if err != nil || stored == nil || stored.Format != profile.Format || stored.BaseURL != oldBase || stored.APIKey != newKey {
+		t.Fatalf("stale save did not preserve the intervening key and its route (err %v)", err)
+	}
+}
+
 // The legacy single-provider endpoint (POST /api/llm) rewrites the "default"
 // profile. A Bedrock gateway header saved for one egress proxy must not follow
 // a proxy change. Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.

@@ -243,7 +243,7 @@ func (d *DB) ProfileByName(name string) (*LLMProfile, error) {
 // slice front to back.
 func (d *DB) PoolProfiles() ([]*LLMProfile, error) {
 	rows, err := d.Query(`SELECT ` + profileColsKey + ` FROM llm_profiles
-WHERE (COALESCE(api_key,'') <> '' OR format='ollama') AND (is_default OR NOT pool_exclude)
+WHERE (COALESCE(api_key,'') <> '' OR format IN ('ollama','bedrock')) AND (is_default OR NOT pool_exclude)
 ORDER BY is_default DESC, priority DESC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -264,6 +264,27 @@ ORDER BY is_default DESC, priority DESC, id ASC`)
 // on a provider, endpoint or proxy change unless RequireKeyOnRouteChange
 // requests rejection of the entire edit.
 func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
+	return d.saveProfile(p, nil, false)
+}
+
+type llmProfileRoute struct {
+	format, baseURL, proxy string
+}
+
+// SaveProfileIfRouteUnchanged updates a profile only while its credential route
+// still matches the row the caller validated. It is used when a blank credential
+// makes the update depend on secrets from that earlier row.
+func (d *DB) SaveProfileIfRouteUnchanged(p *LLMProfile, format, baseURL, proxy string) (int64, error) {
+	return d.saveProfile(p, &llmProfileRoute{format: format, baseURL: baseURL, proxy: proxy}, false)
+}
+
+// SaveProfileWithRouteSnapshot checks the validated route and prevents a
+// blank-key route change from carrying a key added after the snapshot.
+func (d *DB) SaveProfileWithRouteSnapshot(p, stored *LLMProfile, routeChanged bool) (int64, error) {
+	return d.saveProfile(p, &llmProfileRoute{format: stored.Format, baseURL: stored.BaseURL, proxy: stored.Proxy}, routeChanged && stored.APIKey == "")
+}
+
+func (d *DB) saveProfile(p *LLMProfile, expectedRoute *llmProfileRoute, rejectNewKey bool) (int64, error) {
 	{
 		opts, err := p.Options.Normalize(p.SessionHeaderKey)
 		if err != nil {
@@ -280,6 +301,12 @@ func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
 	// through ConfigFrom trims, so store the trimmed form or the raw value
 	// leaks into paths that assign it directly (the llm/test fallback).
 	p.APIKey = strings.TrimSpace(p.APIKey)
+	// Direct Bedrock never stores or accepts long-lived credentials in a model
+	// profile. Its credentials come from the refreshable AWS SDK chain.
+	if p.Format == "bedrock" {
+		p.APIKey = ""
+		p.APIKeyHint = ""
+	}
 	hint := ""
 	if len(p.APIKey) >= 4 {
 		hint = "…" + p.APIKey[len(p.APIKey)-4:]
@@ -320,32 +347,47 @@ VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$
 			p.Name, p.Format, p.BaseURL, proxy, p.Model, key, hint, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey,
 			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.UserAgent, headerValue, p.SessionHeaderMode, p.SessionRecoveryMode, p.PromptCacheKeyMode, p.ExtraBody).Scan(&id)
 	} else {
-		// Each encryption of the same proxy produces different ciphertext. Compare
-		// plaintext under the update lock so a concurrent edit cannot change the
-		// route between the proxy check and the SQL credential checks.
+		// Use one row lock for the snapshot and the update. Compare the proxy
+		// in plaintext because encrypting it again changes the ciphertext.
 		sameRoute := false
-		if p.APIKey == "" || !replaceHeaders {
-			var saved string
-			var sameEndpoint, hasKey bool
-			if err := tx.QueryRow(`SELECT format=$2 AND COALESCE(base_url,'')=$3,
-				COALESCE(proxy,''), COALESCE(api_key,'') <> ''
-				FROM llm_profiles WHERE id=$1 FOR NO KEY UPDATE`,
-				id, p.Format, p.BaseURL).Scan(&sameEndpoint, &saved, &hasKey); err != nil {
-				return 0, err
+		if expectedRoute != nil || p.APIKey == "" || !replaceHeaders {
+			var current llmProfileRoute
+			var sealedProxy string
+			var hasKey bool
+			err := tx.QueryRow(`SELECT format, COALESCE(base_url,''), COALESCE(proxy,''), COALESCE(api_key,'') <> ''
+				FROM llm_profiles WHERE id=$1 FOR NO KEY UPDATE`, id).
+				Scan(&current.format, &current.baseURL, &sealedProxy, &hasKey)
+			if err == sql.ErrNoRows && expectedRoute != nil {
+				return 0, ErrLLMProfileNotFound
 			}
-			oldProxy, err := openSecret(colLLMProxy, saved)
 			if err != nil {
 				return 0, err
 			}
-			sameRoute = sameEndpoint && strings.TrimSpace(oldProxy) == strings.TrimSpace(p.Proxy)
-			if p.RequireKeyOnRouteChange && !sameRoute && hasKey && p.APIKey == "" {
-				return 0, ErrLLMProfileRouteKeyRequired
+			current.proxy, err = openSecret(colLLMProxy, sealedProxy)
+			if err != nil {
+				return 0, err
+			}
+			if expectedRoute != nil && current != *expectedRoute {
+				return 0, ErrLLMProfileRouteChanged
+			}
+			sameEndpoint := current.format == p.Format && current.baseURL == p.BaseURL
+			sameRoute = sameEndpoint && strings.TrimSpace(current.proxy) == strings.TrimSpace(p.Proxy)
+			if hasKey && p.APIKey == "" {
+				if p.RequireKeyOnRouteChange && !sameRoute {
+					return 0, ErrLLMProfileRouteKeyRequired
+				}
+				// A blank-key snapshot edit must not overwrite a concurrent key
+				// addition. Direct IAM and gateway endpoint changes already
+				// allowed the edit, since those cases always cleared the key.
+				if rejectNewKey && p.Format != "bedrock" && (p.Format != "bedrock-gateway" || sameEndpoint) {
+					return 0, ErrLLMProfileRouteChanged
+				}
 			}
 		}
 		_, err = tx.Exec(`UPDATE llm_profiles SET
 			name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,
-			api_key=CASE WHEN $6 <> '' THEN $6 WHEN $33 THEN api_key ELSE '' END,
-			api_key_hint=CASE WHEN $6 <> '' THEN $7 WHEN $33 THEN api_key_hint ELSE '' END,
+			api_key=CASE WHEN $2='bedrock' THEN '' WHEN $6 <> '' THEN $6 WHEN $33 THEN api_key ELSE '' END,
+			api_key_hint=CASE WHEN $2='bedrock' THEN '' WHEN $6 <> '' THEN $7 WHEN $33 THEN api_key_hint ELSE '' END,
 			rate_per_second=$8,rate_per_minute=$9,context_window_k=$10,reasoning_effort=$11,
 			priority=$12,pool_exclude=$13,thinking_type=$14,streaming=$15,max_tokens=$16,
 			max_tokens_field=$17,session_header_key=$18,retry_connect_attempts=$19,
@@ -385,6 +427,7 @@ var (
 	ErrActiveLLMProfileDelete      = errors.New("cannot delete the active LLM profile; activate another profile first")
 	ErrLLMProfileReferencesChanged = errors.New("LLM profile references changed while deleting; retry the request")
 	ErrLLMProfileNotFound          = errors.New("LLM profile not found")
+	ErrLLMProfileRouteChanged      = errors.New("LLM profile credential route changed; reload and retry")
 )
 
 func (d *DB) DeleteProfile(id int64) error {

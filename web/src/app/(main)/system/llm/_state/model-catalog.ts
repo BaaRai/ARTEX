@@ -114,7 +114,7 @@ export function contextLabel(k: number) {
 // A preset must not accidentally send a third-party key to the native API
 // implied by a blank base URL. Explicit gateways keep their chosen protocol.
 export function catalogNeedsBaseUrl({ catalogFormat, format }: Pick<ProfileForm, "catalogFormat" | "format">) {
-  if (!catalogFormat || format === "ollama" || format === "bedrock-gateway") return false;
+  if (!catalogFormat || format === "ollama" || format === "bedrock-gateway" || format === "bedrock") return false;
   return catalogFormat === "compatible" || (catalogFormat === "anthropic") !== (format === "anthropic");
 }
 

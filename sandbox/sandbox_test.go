@@ -479,6 +479,8 @@ func TestComposeDocumentedOverlaysRender(t *testing.T) {
 	}{
 		{"base", []string{"../docker-compose.yml"}, "artex"},
 		{"desktop", []string{"../docker-compose.yml", "../docker-compose.desktop.yml"}, "artex"},
+		{"bedrock", []string{"../docker-compose.yml", "../docker-compose.bedrock.yml"}, "artex"},
+		{"ghcr-bedrock", []string{"../docker-compose.ghcr.yml", "../docker-compose.bedrock.yml"}, "artex"},
 		{"ghcr-desktop", []string{"../docker-compose.ghcr.yml", "../docker-compose.desktop.yml"}, "artex"},
 		{"orbstack", []string{"../docker-compose.yml", "../docker-compose.desktop.yml", "../docker-compose.orbstack.yml"}, "artex-data-init"},
 		{"egress", []string{"../docker-compose.yml", "../docker-compose.egress.yml"}, "egress-guard"},

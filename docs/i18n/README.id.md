@@ -681,7 +681,7 @@ runtime target mendukungnya.
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (atau `OPENAI_API_KEY`), atau konfigurasikan di halaman
 "LLM Configuration" UI, yang juga dapat menambahkan server Ollama lokal sebagai provider tanpa key
 (format "Ollama", base URL default `http://127.0.0.1:11434/v1`). Opsional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
+`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock | bedrock-gateway`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. Daftar model dan tes koneksi hanya menjangkau alamat publik; untuk menguji server lokal, tambahkan `host:port` persisnya ke `ARTEX_LLM_PRIVATE_ENDPOINTS` (dipisah koma, misalnya `host.docker.internal:11434`). Untuk model self-hosted, lihat [docs/local-models.md](../local-models.md) untuk empat pengaturan yang menentukan apakah tugas bisa selesai lewat pembuktian.
 
 **Jebakan Base URL**: untuk format Anthropic, masukkan host **tanpa** `/v1` (misalnya
@@ -704,6 +704,37 @@ tombol **↻** di samping *Model* untuk memuat katalog provider (`GET /v1/models
 model yang ditambahkan provider nanti muncul pada refresh berikutnya. Misalnya, gateway di
 `https://api.example.com/v1` menggunakan API key dari konsolnya.
 
+**Amazon Bedrock (AWS IAM)**: pilih **Amazon Bedrock (AWS IAM)** di System → LLM,
+masukkan model ID Bedrock, dan set `AWS_REGION` (atau region di shared AWS profile)
+di environment server ARTEX. ARTEX menggunakan default credential chain AWS SDK dan
+SigV4. Environment/shared config, role ECS/EC2, profile `role_arn` melalui STS, dan IRSA
+Kubernetes didukung. Kredensial sementara tetap dapat di-refresh dan secret AWS tidak
+disimpan di profil LLM. Untuk setup environment gunakan `ARTEX_LLM_PROVIDER=bedrock`,
+`ARTEX_LLM_MODEL`, dan variabel AWS standar.
+
+Untuk meneruskan variabel environment AWS ke container, tambahkan overlay opsional
+`docker-compose.bedrock.yml`. Jika memakai image siap pakai, unduh overlay ini dan simpan
+bersama file Compose.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.bedrock.yml up -d
+docker compose -f docker-compose.ghcr.yml -f docker-compose.bedrock.yml up -d
+```
+
+Untuk build dari kode sumber, setel `COMPOSE_FILE=docker-compose.yml:docker-compose.bedrock.yml`
+di `.env` sebelum menjalankan `./update.sh` (sertakan overlay lain yang Anda gunakan).
+Untuk image siap pakai, sertakan kedua argumen `-f` dari perintah GHCR di atas saat menarik image dan membuat ulang stack.
+
+ARTEX mengambil kredensial AWS dari environment saat startup jika
+`ARTEX_LLM_PROVIDER=bedrock` disetel atau sudah ada profil Bedrock langsung yang tersimpan.
+Jika keduanya tidak berlaku saat startup dan Anda menambahkan Bedrock lewat UI dengan
+kredensial environment, setel `ARTEX_LLM_PROVIDER=bedrock` lalu mulai ulang ARTEX sebelum menyimpan atau menguji
+profil. Jika memakai Compose, jalankan kembali perintah `up -d` yang sesuai di atas untuk
+menerapkan perubahan environment. File kredensial bersama, profil AWS, SSO, dan metadata
+instans EC2 (IMDS) dapat menyediakan kredensial tanpa perlu memulai ulang ARTEX.
+Untuk instalasi dalam container,
+pastikan file konfigurasi, kredensial, dan token AWS yang diperlukan tersedia di dalamnya.
+
 **Gateway Bedrock**: pilih **Bedrock gateway** di System → LLM untuk gateway yang
 mengekspos path Bedrock `InvokeModel` dan `InvokeModelWithResponseStream` dan menerima
 autentikasi bearer token. Masukkan base URL gateway (misalnya,
@@ -721,7 +752,7 @@ berikutnya. Masukkan model ID secara manual; format gateway ini tidak memiliki o
 Token dan nilai header kustom dienkripsi di database dan write-only di UI. Mengedit
 URL gateway mengharuskan memasukkan ulang token, sehingga kredensial tersimpan tidak bisa dikirim
 ke host lain dengan mengubah URL. Format ini untuk gateway ber-autentikasi bearer;
-AWS Bedrock langsung dengan kredensial SigV4 tidak didukung.
+gunakan provider Amazon Bedrock terpisah untuk autentikasi AWS SigV4 langsung.
 
 Untuk setup berbasis environment, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, dan `ARTEX_LLM_API_KEY`. Opsional

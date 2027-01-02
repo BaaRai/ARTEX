@@ -48,7 +48,7 @@ func ProviderName(f llm.Format) string {
 		return "anthropic"
 	case llm.FormatOpenAI, llm.FormatOpenAIResponses:
 		return "openai"
-	case "bedrock-gateway":
+	case "bedrock-gateway", "bedrock":
 		return "aws.bedrock"
 	default:
 		return string(f)
