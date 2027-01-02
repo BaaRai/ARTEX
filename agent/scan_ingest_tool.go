@@ -263,14 +263,21 @@ func (t *ToolSet) recordScanFacts(facts []factItem) (written, existing int, errs
 			existing++
 			continue
 		}
-		if _, err := t.recordOneFact(f, t.ownerNode); err != nil {
+		_, deduped, err := t.recordOneFact(f, t.ownerNode)
+		if err != nil {
 			if len(errs) < scanNotableMax {
 				errs = append(errs, err.Error())
 			}
 			continue
 		}
 		seen[k] = true
-		written++
+		if deduped {
+			// The DB matched an existing fact the case-sensitive pre-pass
+			// missed (normalized text): nothing was inserted.
+			existing++
+		} else {
+			written++
+		}
 	}
 	return written, existing, errs, nil
 }

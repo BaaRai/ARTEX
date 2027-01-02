@@ -4,8 +4,8 @@ import "strings"
 import "testing"
 
 // The operator-handoff discipline must stay in the executor agents' default
-// seeds: environmental failures stop the retry loop and become one
-// copy-pastable ask_operator command.
+// seeds: environmental failures stop the retry loop and are recorded as a
+// fact, never offloaded to the operator as a command to run.
 func TestPromptSeedsCarryOperatorHandoff(t *testing.T) {
 	t.Parallel()
 	for name, tmpl := range BuiltinPromptSeeds() {
@@ -13,7 +13,7 @@ func TestPromptSeedsCarryOperatorHandoff(t *testing.T) {
 		case "worker", "pentest":
 			for _, marker := range []string{
 				"Operator handoff on environmental blocks",
-				"one line, copy-pastable",
+				"Never ask the operator to run terminal/curl/pip commands",
 				"never batch",
 			} {
 				if !strings.Contains(tmpl, marker) {

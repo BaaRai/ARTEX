@@ -1125,14 +1125,16 @@ func (s *Server) seedOrchestrationTools() {
 	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
-	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
-	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
-	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
-	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
-	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
-	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
-	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
-	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
+	s.unbindAskOperatorNonWorker()      // planner/mainagent/goals/auto cannot run ask_operator (worker-intent only)
+	s.repairAskOperatorLegacyGuidance() // stored ask_operator text: drop the operator-run-command instruction on old DBs
+	s.reseedGoalsPrompt()               // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
+	s.reseedMainAgentPrompt()           // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
+	s.reseedAutoPrompt()                // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
+	s.reseedPlannerPrompt()             // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
+	s.reseedWorkerPrompt()              // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
+	s.seedReporterAgent()               // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
+	s.upgradeReporterTriggerMessage()   // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
+	s.seedFindingTrafficTools()         // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
 	s.seedFindingVerificationSchema()  // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
 	s.seedFindingEvidenceSchema()      // optional counterevidence / confidence_rationale on report_finding, added once per DB
@@ -1292,6 +1294,47 @@ func (s *Server) unbindGoalMetDefault() {
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// unbindAskOperatorNonWorker removes ask_operator from non-executor agents ONCE.
+// The tool can only run inside a worker intent, but expanded bindings had given it
+// to planner/mainagent/goals/auto, inviting guaranteed-error retries instead of
+// spawning a worker intent. Executor/specialist bindings are untouched.
+func (s *Server) unbindAskOperatorNonWorker() {
+	const flag = "ask_operator_unbind_nonworker_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, agentKey := range []string{"planner", "mainagent", "goals", "auto"} {
+		if err := s.m.pg.RemoveAgentFromTool(agentKey, "ask_operator"); err != nil {
+			log.Printf("[tools] failed to unbind ask_operator from %s: %v", agentKey, err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// repairAskOperatorLegacyGuidance rewrites the stored ask_operator
+// description/schema on databases seeded before the misuse guard: the old
+// text told workers to hand the operator an exact command to run, which the
+// handler now rejects. SeedTool is first-insert-only and the one-time schema
+// refresh flag is already set on those DBs, so neither reaches the stored
+// row. Only rows still carrying the legacy instruction are replaced, with
+// the current code defaults; operator-customized text without that
+// instruction is left alone. Idempotent: after repair nothing matches.
+func (s *Server) repairAskOperatorLegacyGuidance() {
+	tool := s.toolAskOperator()
+	schema, _ := json.Marshal(tool.InputSchema())
+	if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1,updated_at=now()
+WHERE key='ask_operator' AND system
+AND description LIKE '%exact single command the operator should run%'`, tool.Description()); err != nil {
+		log.Printf("[tools] repair ask_operator description: %v", err)
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tools SET schema=$1,updated_at=now()
+WHERE key='ask_operator' AND system
+AND schema::text LIKE '%exact single command they should run%'`, schema); err != nil {
+		log.Printf("[tools] repair ask_operator schema: %v", err)
+	}
 }
 
 // reseedGoalsPrompt refreshes the goals decomposer's prompt to [the current code default] — the default body gained the step

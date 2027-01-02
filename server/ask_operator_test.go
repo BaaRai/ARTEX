@@ -482,12 +482,12 @@ func TestAskOperatorActivityTag(t *testing.T) {
 }
 
 // The tool description must tell agents what to do on environmental blocks:
-// hand the operator one copy-pastable command instead of retrying or hunting
-// for bypasses. Pattern adapted from bug-bounty-hunting-prompts (MIT).
+// never offload a command/credential request to the operator; such
+// ask_operator requests are rejected.
 func TestAskOperatorEnvHandoffGuidance(t *testing.T) {
 	t.Parallel()
 	desc := (&Server{}).toolAskOperator().Description()
-	for _, marker := range []string{"copy-pastable", "do not retry or work around"} {
+	for _, marker := range []string{"Never ask the operator to run terminal/curl/pip commands", "such requests are rejected"} {
 		if !strings.Contains(desc, marker) {
 			t.Errorf("ask_operator description missing env-handoff marker %q", marker)
 		}
@@ -501,7 +501,7 @@ func TestAskOperatorDoesNotPauseATurboTask(t *testing.T) {
 	_, s, task := newSandboxPauseTestTask(t)
 	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: mustTaskID(t, task.ID), IntentID: 4242})
 	tool := s.toolAskOperator()
-	input := json.RawMessage(`{"question":"run: curl -sI https://target.test and paste the status line","image_path":"missing.png"}`)
+	input := json.RawMessage(`{"question":"Please enter the one-time password sent by SMS.","image_path":"missing.png"}`)
 
 	task.turbo.Store(true)
 	res, err := tool.Call(ctx, input, nil)
@@ -533,5 +533,37 @@ func TestAskOperatorTurboReplyAsksForABlockedFact(t *testing.T) {
 	}
 	if desc := (&Server{}).toolAskOperator().Description(); !strings.Contains(desc, "Turbo") {
 		t.Errorf("ask_operator description does not mention Turbo: %s", desc)
+	}
+}
+
+// The misuse guard rejects execution/credential offloading but preserves
+// captcha/OTP/authorization questions.
+func TestAskOperatorMisuseGuard(t *testing.T) {
+	t.Parallel()
+	rejected := []string{
+		"run: curl -sI https://target.test and paste the status line",
+		"Please run `uname -a` in your shell.",
+		"Please provide the API-key for the configured service.",
+		"Please paste the output of the command.",
+		"what is the password for the admin account?",
+		"请在终端执行命令并粘贴输出。",
+		"approve egress to example.com please",
+	}
+	for _, q := range rejected {
+		if !askOperatorMisuse(q) {
+			t.Errorf("misuse not rejected: %q", q)
+		}
+	}
+	permitted := []string{
+		"Please enter the one-time password sent by SMS.",
+		"Please enter the six-digit code sent by SMS.",
+		"May I reset the test account password?",
+		"Solve the captcha in the attached screenshot.",
+		"Should I continue testing the login flow or move to the API?",
+	}
+	for _, q := range permitted {
+		if askOperatorMisuse(q) {
+			t.Errorf("permitted question rejected: %q", q)
+		}
 	}
 }

@@ -1023,6 +1023,12 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 				emit(r)
 			}
 		})
+	// A successful goal_met ends the round via the terminal-proof provider;
+	// a repeat-loop abort after it (refused repeat calls) is still completion,
+	// not a planning error.
+	if tsx.GoalMet && errors.Is(err, ErrRepeatLoopDetected) {
+		err = nil
+	}
 	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp && (budgetRound.Meter == nil || !budgetRound.Meter.Exhausted()) {
 		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
 		if !observedProvider.refused.Load() && terminal == harness.ReasonCompleted && tsx.planningOutcome.get() == nil {

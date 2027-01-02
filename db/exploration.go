@@ -332,6 +332,141 @@ func (e *MissingAnchorAssetsError) Error() string {
 	return fmt.Sprintf("asset IDs do not exist: %v; use existing IDs or register the assets first", e.Missing)
 }
 
+// NormalizeFactText canonicalizes fact text for duplicate detection:
+// whitespace runs collapsed, everything else preserved. Case and punctuation
+// are meaningful in recorded values ("offset -1" vs "offset 1", "/Admin" vs
+// "/admin", "/a-b" vs "/a/b" are different observations), so only the
+// whitespace a looping worker might vary is normalized away.
+func NormalizeFactText(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// factProofKey is the canonical form of a fact payload's proof-relevant
+// fields: everything except the summary/detail text (compared separately)
+// and the volatile provenance bookkeeping. Two facts with the same text but
+// different source/provenance/confidence/outcome/evidence are different
+// submissions — deduplicating across them would discard corrected evidence
+// and let grants read a stale verification state — so they must not merge.
+func factProofKey(raw []byte) string {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return string(raw)
+	}
+	for _, k := range []string{"summary", "detail", "provenance_activity_id", "provenance_note"} {
+		delete(m, k)
+	}
+	out, _ := json.Marshal(m) // map keys marshal in sorted order
+	return string(out)
+}
+
+// AddFactNodeDeduped inserts a fact node unless an identical fact (same
+// normalized summary+detail AND same proof-relevant payload fields) already
+// exists in this exploration, in which case it returns the existing id with
+// deduped=true and inserts nothing. A transaction-scoped advisory lock on
+// (exploration, fact identity) makes concurrent identical calls safe:
+// exactly one inserts. The exploration graph mutation lock is taken first
+// so a reuse cannot race CancelIntent's snapshot/deletion of the fact.
+func (s *ExplorationStore) AddFactNodeDeduped(payload map[string]any, priority int, state, origin string, anchors []int64, links ...NodeLink) (id int64, deduped bool, err error) {
+	summary, _ := payload["summary"].(string)
+	detail, _ := payload["detail"].(string)
+	key := NormalizeFactText(summary + "\n" + detail)
+	if key == "" {
+		id, err = s.AddNodeWithLinks(KindFact, payload, priority, state, origin, anchors, links...)
+		return id, false, err
+	}
+	raw, _ := json.Marshal(payload)
+	proofKey := factProofKey(raw)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	if err := lockExplorationGraphMutation(context.Background(), tx, s.expID); err != nil {
+		return 0, false, err
+	}
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("fact:%d:%d:%s:%s", s.expID, len(key), key, proofKey)); err != nil {
+		return 0, false, err
+	}
+	rows, err := tx.Query(`SELECT id, payload
+		FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state<>'origin' ORDER BY id`, s.expID)
+	if err != nil {
+		return 0, false, err
+	}
+	var existing int64
+	for rows.Next() {
+		var rid int64
+		var rpayload []byte
+		if err := rows.Scan(&rid, &rpayload); err != nil {
+			rows.Close()
+			return 0, false, err
+		}
+		var rp struct {
+			Summary string `json:"summary"`
+			Detail  string `json:"detail"`
+		}
+		if json.Unmarshal(rpayload, &rp) != nil {
+			continue
+		}
+		if NormalizeFactText(rp.Summary+"\n"+rp.Detail) == key && factProofKey(rpayload) == proofKey {
+			existing = rid
+			break
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	if len(anchors) > 0 {
+		if err := checkAnchorAssets(tx, anchors); err != nil {
+			return 0, false, err
+		}
+	}
+	for _, link := range links {
+		if link.From <= 0 || link.Rel == "" {
+			return 0, false, errors.New("node link requires a source node and relation")
+		}
+		var sourceOK bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2)`,
+			link.From, s.expID).Scan(&sourceOK); err != nil {
+			return 0, false, err
+		}
+		if !sourceOK {
+			return 0, false, fmt.Errorf("node link source %d is not in exploration %d", link.From, s.expID)
+		}
+	}
+	attach := func(nodeID int64) error {
+		for _, a := range anchors {
+			if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, nodeID, a); err != nil {
+				return err
+			}
+		}
+		for _, link := range links {
+			if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`,
+				s.expID, link.From, link.Rel, nodeID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if existing > 0 {
+		if err := attach(existing); err != nil {
+			return 0, false, err
+		}
+		return existing, true, tx.Commit()
+	}
+	if err := tx.QueryRow(`
+INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+		s.expID, KindFact, string(raw), priority, state, origin).Scan(&id); err != nil {
+		return 0, false, err
+	}
+	if err := attach(id); err != nil {
+		return 0, false, err
+	}
+	return id, false, tx.Commit()
+}
+
 func checkAnchorAssets(tx *sql.Tx, ids []int64) error {
 	return checkAnchorAssetsContext(context.Background(), tx, ids)
 }

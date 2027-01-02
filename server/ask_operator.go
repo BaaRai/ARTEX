@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,29 @@ const askOperatorTurboReply = "No operator is attending this task (Turbo mode): 
 
 var askOperatorImageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true}
 
+// askOperatorMisuseRe rejects requests that offload execution/credentials to
+// the operator: run a command/shell, paste output, hand over a credential,
+// approve egress. Captcha/OTP/2FA/decision/authorization questions do not
+// match — a password is only misuse when the operator is asked to provide
+// it, not when it is merely mentioned ("may I reset the test account
+// password?"). One-time-password phrasing is stripped before matching (see
+// askOperatorMisuse) so OTP requests stay permitted.
+var askOperatorMisuseRe = regexp.MustCompile(`(?i)(run|execute|paste|type).{0,60}(terminal|shell|command|curl|pip install|headers?|output)|` +
+	`(run|execute)[^?]{0,60}` + "`" + `|` +
+	`curl\s+https?://|pip3?\s+install|` +
+	`(provide|give|send|share|paste|tell|disclose|reveal|what( is|'s)).{0,50}(api[ _-]?key|password|secret|access token|credentials?)|` +
+	`approve.{0,30}(egress|scope|domain)|your( own)? (terminal|shell)|copy-pastable|allow-host|network_access|sudo\s|` +
+	`grant.{0,30}(egress|network access)|enable.{0,30}egress|whitelist.{0,30}(host|domain|egress)|` +
+	`终端|命令行|执行命令|运行命令|粘贴输出`)
+
+var askOperatorOTPPhraseRe = regexp.MustCompile(`(?i)one[- ]time (password|passcode|code)`)
+
+// askOperatorMisuse reports whether a question offloads execution or
+// credentials to the operator.
+func askOperatorMisuse(q string) bool {
+	return askOperatorMisuseRe.MatchString(askOperatorOTPPhraseRe.ReplaceAllString(q, "OTP"))
+}
+
 // toolAskOperator lets a worker formally request operator input (captcha, OTP,
 // 2FA, a decision): the question and an optional screenshot land in the intent's
 // transcript as a user-role turn with an attachment card, and the intent pauses.
@@ -38,13 +62,13 @@ var askOperatorImageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": t
 // resumes the run with the answer as the next input (#41).
 func (s *Server) toolAskOperator() actool.CoreTool {
 	return wrTool("ask_operator",
-		"Ask the human operator for input you cannot obtain yourself (a captcha solution, an email/SMS OTP code, a 2FA answer, a decision, or an action only they can perform). The question appears in this intent's chat for the operator, optionally with a screenshot, and this intent then pauses; the operator's reply resumes this run with the answer as your next input. Ask precisely, and only when you are genuinely blocked. When the block is environmental (a sandboxed or filtered network path, a missing binary or key, a proxy or TLS failure this runtime cannot fix), do not retry or work around it: include in the question the exact single command the operator should run in their own terminal, as one copy-pastable line, plus what to paste back, then wait. On a task in Turbo mode nobody is attending: the tool says so, nothing pauses, and you record the block as a fact instead.",
+		"Ask the human operator for input you cannot obtain yourself (a captcha solution, an email/SMS OTP code, a 2FA answer, a decision, or an action only they can perform). The question appears in this intent's chat for the operator, optionally with a screenshot, and this intent then pauses; the operator's reply resumes this run with the answer as your next input. Ask precisely, and only when you are genuinely blocked. Never ask the operator to run terminal/curl/pip commands, paste output/headers, provide API keys/passwords, or approve egress; such requests are rejected. Keys are preconfigured, scope approval is the operator UI flow, and environmental blocks should be recorded while you use fallback tools or conclude. On a task in Turbo mode nobody is attending: the tool says so, nothing pauses, and you record the block as a fact instead.",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"question": map[string]any{
 					"type":        "string",
-					"description": "What you need from the operator, precisely (e.g. 'enter the 6-digit code sent to x@y', 'solve the captcha in the attached screenshot'). For environmental blocks: the exact single command they should run in their own terminal (one line, copy-pastable) and what to paste back.",
+					"description": "What you need from the operator, precisely (e.g. 'enter the 6-digit code sent to x@y', 'solve the captcha in the attached screenshot').",
 				},
 				"image_path": map[string]any{
 					"type":        "string",
@@ -63,9 +87,12 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if q == "" {
 				return actool.Errorf("Error: question is required"), nil
 			}
+			if askOperatorMisuse(q) {
+				return actool.Errorf("Error: ask_operator rejected: do not ask the operator to run terminal/curl/pip commands, paste output/headers, provide API keys/passwords, or approve egress. Keys are preconfigured in the environment; use your own tools/shell, record the block, use fallback tools, or conclude. Scope approval happens through the operator UI flow, not ask_operator. ask_operator is only for captcha/OTP/2FA or a genuine authorization/decision question."), nil
+			}
 			ri := agent.RunInfoFrom(ctx)
 			if ri.TaskID == 0 || ri.IntentID == 0 {
-				return actool.Errorf("Error: ask_operator can only be used inside a worker intent run"), nil
+				return actool.Errorf("Error: ask_operator can only be used inside a worker intent run. Do not retry it from planner/mainagent/goals/auto; spawn or continue a worker intent instead, or record the decision needed as a fact."), nil
 			}
 			taskID := fmt.Sprintf("%d", ri.TaskID)
 			t := s.m.ResolveTask(taskID)
