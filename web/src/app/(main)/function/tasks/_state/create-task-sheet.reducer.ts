@@ -94,7 +94,10 @@ export type CreateTaskSheetState = {
   requests: Requests<CreateTaskRequest>;
 };
 
-export type CreateTaskTemplate = Pick<CreateTaskForm, "description" | "goal" | "categoryID" | "interceptRules">;
+export type CreateTaskTemplate = Pick<CreateTaskForm, "description" | "goal" | "categoryID" | "interceptRules"> & {
+  /** 0/absent = the template sets no timeout. */
+  timeoutMinutes?: number;
+};
 
 export type CreateTaskSheetAction =
   | RequestAction<CreateTaskRequest>
@@ -182,9 +185,15 @@ export function createTaskSheetReducer(
       }
       return { ...state, form: next };
     }
-    case "templateApplied":
-      // A template replaces the description, so the uploaded-files note no longer applies.
-      return { ...withForm(state, action.template), upload: { ...state.upload, count: 0 } };
+    case "templateApplied": {
+      const { timeoutMinutes, ...fields } = action.template;
+      return {
+        // A template without a timeout must not remove a limit that is already entered.
+        ...withForm(state, timeoutMinutes ? { ...fields, timeoutMin: String(timeoutMinutes) } : fields),
+        // A template replaces the description, so the uploaded-files note no longer applies.
+        upload: { ...state.upload, count: 0 },
+      };
+    }
     case "credentialAdded":
       return withForm(state, {
         credentials: [...state.form.credentials, { domain: "", username: "", password: "", note: "" }],

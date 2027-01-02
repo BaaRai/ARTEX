@@ -84,6 +84,56 @@ func TestTaskTemplateCRUDAndNormalizedUniqueness(t *testing.T) {
 	}
 }
 
+func TestTaskTemplateTimeout(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	name := fmt.Sprintf("Timeout template %d", time.Now().UnixNano())
+	in := TaskTemplateInput{Name: name, Description: "description", Goal: "goal", TimeoutMinutes: 90}
+	created, err := d.CreateTaskTemplate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, err := d.DeleteTaskTemplate(created.ID)
+		cleanupErr(t, "template", err)
+	})
+	if created.TimeoutMinutes != 90 {
+		t.Fatalf("created timeout = %d, want 90", created.TimeoutMinutes)
+	}
+
+	goal := "new goal"
+	patched, err := d.PatchTaskTemplate(created.ID, TaskTemplatePatch{Goal: &goal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patched.TimeoutMinutes != 90 {
+		t.Fatalf("a patch without a timeout changed it to %d", patched.TimeoutMinutes)
+	}
+	for _, minutes := range []int{MaxTaskTemplateTimeoutMinutes, 0} {
+		patched, err = d.PatchTaskTemplate(created.ID, TaskTemplatePatch{TimeoutMinutes: &minutes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if patched.TimeoutMinutes != minutes || patched.Goal != goal {
+			t.Fatalf("patched timeout = %d, goal = %q, want %d, %q", patched.TimeoutMinutes, patched.Goal, minutes, goal)
+		}
+	}
+
+	for _, minutes := range []int{-1, MaxTaskTemplateTimeoutMinutes + 1} {
+		in.Name, in.TimeoutMinutes = name+" invalid", minutes
+		if _, err := d.CreateTaskTemplate(in); !errors.Is(err, ErrTaskTemplateInvalid) {
+			t.Fatalf("create with %d minutes: error = %v, want %v", minutes, err, ErrTaskTemplateInvalid)
+		}
+		if _, err := d.PatchTaskTemplate(created.ID, TaskTemplatePatch{TimeoutMinutes: &minutes}); !errors.Is(err, ErrTaskTemplateInvalid) {
+			t.Fatalf("patch with %d minutes: error = %v, want %v", minutes, err, ErrTaskTemplateInvalid)
+		}
+	}
+}
+
 func TestTaskTemplateDisjointPatchesCompose(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

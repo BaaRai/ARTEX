@@ -2,6 +2,7 @@ import {
   initialTaskTemplateControlsState,
   taskTemplateControlsReducer,
   templateApplyNeedsConfirm,
+  templateReplacesTimeout,
 } from "./task-template-controls.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -64,4 +65,21 @@ test("applying a template over entered rules or category needs confirmation", ()
   );
   const disabledSaved = { ...builtin, intercept_rules: [{ ...apiRule, enabled: false }] };
   assert.equal(templateApplyNeedsConfirm({ description: "d", goal: "g", interceptRules: [rule] }, disabledSaved), true);
+});
+
+test("only replacing an entered timeout with another one needs confirmation", () => {
+  const withTimeout = { id: 1, name: "t1", description: "d", goal: "g", intercept_rules: [], timeout_minutes: 60 };
+  const without = { ...withTimeout, timeout_minutes: 0 };
+  const empty = { description: "", goal: "" };
+  for (const [timeoutMin, template, replaced] of [
+    ["120", withTimeout, true],
+    ["0", withTimeout, true],
+    ["60", withTimeout, false],
+    ["", withTimeout, false],
+    ["120", without, false],
+    ["120", { ...without, timeout_minutes: undefined }, false],
+  ]) {
+    assert.equal(templateReplacesTimeout({ ...empty, timeoutMin }, template), replaced, timeoutMin);
+    assert.equal(templateApplyNeedsConfirm({ ...empty, timeoutMin }, template), replaced, timeoutMin);
+  }
 });

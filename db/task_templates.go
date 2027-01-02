@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,6 +16,8 @@ import (
 const (
 	MaxTaskTemplateNameRunes = 120
 	MaxTaskTemplateTextRunes = 16000
+	// tasks.timeout_seconds is a 32-bit column, so more minutes could not start a task.
+	MaxTaskTemplateTimeoutMinutes = math.MaxInt32 / 60
 )
 
 var (
@@ -33,6 +36,8 @@ type TaskTemplate struct {
 	Goal           string                   `json:"goal"`
 	CategoryID     *int64                   `json:"category_id"`
 	InterceptRules []TaskInterceptRuleInput `json:"intercept_rules"`
+	// TimeoutMinutes fills the timeout of the new-task form; 0 = the template sets none.
+	TimeoutMinutes int `json:"timeout_minutes"`
 	// Builtin marks the seeded objective templates (#2086). It is set only by
 	// the seed; create/update payloads cannot set it, and editing a built-in
 	// keeps the mark (the row is the operator's to change or delete).
@@ -48,10 +53,11 @@ type TaskTemplateInput struct {
 	Goal           string
 	CategoryID     *int64
 	InterceptRules []TaskInterceptRuleInput
+	TimeoutMinutes int
 }
 
-// TaskTemplatePatch changes only fields flagged as set. Name/Description/Goal use
-// non-nil pointers; CategoryID/InterceptRules use explicit Set flags (so a nil
+// TaskTemplatePatch changes only fields flagged as set. Name/Description/Goal and
+// TimeoutMinutes use non-nil pointers; CategoryID/InterceptRules use explicit Set flags (so a nil
 // CategoryID can mean "clear" when SetCategoryID is true).
 type TaskTemplatePatch struct {
 	Name              *string
@@ -61,14 +67,15 @@ type TaskTemplatePatch struct {
 	SetCategoryID     bool
 	InterceptRules    []TaskInterceptRuleInput
 	SetInterceptRules bool
+	TimeoutMinutes    *int
 }
 
-const taskTemplateCols = `id, name, nkey, description, goal, category_id, intercept_rules, builtin, created_at, updated_at`
+const taskTemplateCols = `id, name, nkey, description, goal, category_id, intercept_rules, builtin, timeout_minutes, created_at, updated_at`
 
 func scanTaskTemplate(row interface{ Scan(...any) error }) (TaskTemplate, error) {
 	var t TaskTemplate
 	var rulesRaw []byte
-	if err := row.Scan(&t.ID, &t.Name, &t.NKey, &t.Description, &t.Goal, &t.CategoryID, &rulesRaw, &t.Builtin, &t.CreatedAt, &t.UpdatedAt); err != nil {
+	if err := row.Scan(&t.ID, &t.Name, &t.NKey, &t.Description, &t.Goal, &t.CategoryID, &rulesRaw, &t.Builtin, &t.TimeoutMinutes, &t.CreatedAt, &t.UpdatedAt); err != nil {
 		return t, err
 	}
 	t.InterceptRules = []TaskInterceptRuleInput{}
@@ -98,6 +105,13 @@ func taskTemplateName(name string) string { return strings.Join(strings.Fields(n
 // taskTemplateNKey is the case-insensitive identity used by the unique index.
 func taskTemplateNKey(name string) string { return strings.ToLower(taskTemplateName(name)) }
 
+func validTaskTemplateTimeout(minutes int) error {
+	if minutes < 0 || minutes > MaxTaskTemplateTimeoutMinutes {
+		return fmt.Errorf("%w: timeout_minutes must be between 0 and %d", ErrTaskTemplateInvalid, MaxTaskTemplateTimeoutMinutes)
+	}
+	return nil
+}
+
 func normalizeTaskTemplateInput(in TaskTemplateInput) (TaskTemplateInput, string, error) {
 	in.Name = taskTemplateName(in.Name)
 	in.Description = strings.TrimSpace(in.Description)
@@ -116,11 +130,14 @@ func normalizeTaskTemplateInput(in TaskTemplateInput) (TaskTemplateInput, string
 	case utf8.RuneCountInString(in.Goal) > MaxTaskTemplateTextRunes:
 		return in, "", fmt.Errorf("%w: goal exceeds %d characters", ErrTaskTemplateInvalid, MaxTaskTemplateTextRunes)
 	}
+	if err := validTaskTemplateTimeout(in.TimeoutMinutes); err != nil {
+		return in, "", err
+	}
 	return in, taskTemplateNKey(in.Name), nil
 }
 
 func normalizeTaskTemplatePatch(patch TaskTemplatePatch) (TaskTemplatePatch, *string, error) {
-	if patch.Name == nil && patch.Description == nil && patch.Goal == nil && !patch.SetCategoryID && !patch.SetInterceptRules {
+	if patch.Name == nil && patch.Description == nil && patch.Goal == nil && !patch.SetCategoryID && !patch.SetInterceptRules && patch.TimeoutMinutes == nil {
 		return patch, nil, fmt.Errorf("%w: no fields supplied", ErrTaskTemplateInvalid)
 	}
 	var nkey *string
@@ -156,6 +173,11 @@ func normalizeTaskTemplatePatch(patch TaskTemplatePatch) (TaskTemplatePatch, *st
 		}
 		patch.Goal = &goal
 	}
+	if patch.TimeoutMinutes != nil {
+		if err := validTaskTemplateTimeout(*patch.TimeoutMinutes); err != nil {
+			return patch, nil, err
+		}
+	}
 	return patch, nkey, nil
 }
 
@@ -181,10 +203,10 @@ func (d *DB) CreateTaskTemplate(in TaskTemplateInput) (*TaskTemplate, error) {
 		return nil, err
 	}
 	t, err := scanTaskTemplate(d.QueryRow(`
-INSERT INTO task_templates(name, nkey, description, goal, category_id, intercept_rules)
-VALUES ($1,$2,$3,$4,$5,$6)
+INSERT INTO task_templates(name, nkey, description, goal, category_id, intercept_rules, timeout_minutes)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (nkey) DO NOTHING
-RETURNING `+taskTemplateCols, in.Name, nkey, in.Description, in.Goal, in.CategoryID, rulesJSON))
+RETURNING `+taskTemplateCols, in.Name, nkey, in.Description, in.Goal, in.CategoryID, rulesJSON, in.TimeoutMinutes))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskTemplateNameConflict
 	}
@@ -256,7 +278,8 @@ SET name=CASE WHEN $2 THEN $3::text ELSE name END,
     description=CASE WHEN $5 THEN $6::text ELSE description END,
     goal=CASE WHEN $7 THEN $8::text ELSE goal END,
     category_id=CASE WHEN $9 THEN $10::bigint ELSE category_id END,
-    intercept_rules=CASE WHEN $11 THEN $12::jsonb ELSE intercept_rules END
+    intercept_rules=CASE WHEN $11 THEN $12::jsonb ELSE intercept_rules END,
+    timeout_minutes=COALESCE($13::integer, timeout_minutes)
 WHERE id=$1
 RETURNING `+taskTemplateCols,
 		id,
@@ -265,6 +288,7 @@ RETURNING `+taskTemplateCols,
 		patch.Goal != nil, patch.Goal,
 		patch.SetCategoryID, patch.CategoryID,
 		patch.SetInterceptRules, rulesJSON,
+		patch.TimeoutMinutes,
 	))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskTemplateNotFound

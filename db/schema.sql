@@ -697,6 +697,8 @@ CREATE TABLE IF NOT EXISTS task_templates (
     intercept_rules JSONB NOT NULL DEFAULT '[]',
     -- True for the seeded objective templates (#2086, migration 0050); user-created templates stay false.
     builtin     BOOLEAN NOT NULL DEFAULT false,
+    -- Task timeout in minutes that the new-task form is filled with; 0 = the template sets none.
+    timeout_minutes INTEGER NOT NULL DEFAULT 0 CHECK (timeout_minutes >= 0),
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -704,6 +706,7 @@ CREATE TABLE IF NOT EXISTS task_templates (
 ALTER TABLE task_templates ADD COLUMN IF NOT EXISTS category_id BIGINT REFERENCES task_categories(id) ON DELETE SET NULL;
 ALTER TABLE task_templates ADD COLUMN IF NOT EXISTS intercept_rules JSONB NOT NULL DEFAULT '[]';
 ALTER TABLE task_templates ADD COLUMN IF NOT EXISTS builtin BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE task_templates ADD COLUMN IF NOT EXISTS timeout_minutes INTEGER NOT NULL DEFAULT 0 CHECK (timeout_minutes >= 0);
 CREATE INDEX IF NOT EXISTS idx_task_templates_updated ON task_templates(updated_at DESC, id DESC);
 DROP TRIGGER IF EXISTS trg_task_templates_upd ON task_templates;
 CREATE TRIGGER trg_task_templates_upd BEFORE UPDATE ON task_templates

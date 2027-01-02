@@ -64,6 +64,23 @@ func TestTaskTemplateHTTPCRUD(t *testing.T) {
 	if code != http.StatusOK || updated["goal"] != "patched goal" || updated["description"] != "description" {
 		t.Fatalf("patch status=%d body=%v", code, updated)
 	}
+	if created["timeout_minutes"] != 0.0 {
+		t.Fatalf("a template created without a timeout has timeout_minutes=%v, want 0", created["timeout_minutes"])
+	}
+	code, updated = do(http.MethodPatch, fmt.Sprintf("/api/task-templates/%d", id), map[string]any{"timeout_minutes": 45})
+	if code != http.StatusOK || updated["timeout_minutes"] != 45.0 || updated["goal"] != "patched goal" {
+		t.Fatalf("timeout patch status=%d body=%v", code, updated)
+	}
+	for _, minutes := range []any{-1, 0.5, "45", db.MaxTaskTemplateTimeoutMinutes + 1} {
+		if code, body := do(http.MethodPatch, fmt.Sprintf("/api/task-templates/%d", id), map[string]any{"timeout_minutes": minutes}); code != http.StatusBadRequest {
+			t.Fatalf("patch timeout_minutes=%v status=%d body=%v, want %d", minutes, code, body, http.StatusBadRequest)
+		}
+		if code, body := do(http.MethodPost, "/api/task-templates", map[string]any{
+			"name": name + " invalid", "description": "description", "goal": "goal", "timeout_minutes": minutes,
+		}); code != http.StatusBadRequest {
+			t.Fatalf("create timeout_minutes=%v status=%d body=%v, want %d", minutes, code, body, http.StatusBadRequest)
+		}
+	}
 	code, _ = do(http.MethodPatch, fmt.Sprintf("/api/task-templates/%d", id), map[string]any{
 		"goal": strings.Repeat("x", db.MaxTaskTemplateTextRunes+1),
 	})

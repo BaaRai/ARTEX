@@ -202,3 +202,17 @@ test("undoing edits while creating leaves no submitted draft to send twice", () 
     assert.equal(next.open, reopen);
   }
 });
+
+test("a template fills its timeout, and one without a timeout keeps the entered limit", () => {
+  const template = { description: "d", goal: "g", categoryID: undefined, interceptRules: [] };
+  const filled = reduce([{ type: "templateApplied", template: { ...template, timeoutMinutes: 90 } }]);
+  assert.equal(filled.form.timeoutMin, "90");
+  for (const timeoutMinutes of [0, undefined]) {
+    const kept = reduce([
+      { type: "formFieldChanged", patch: { timeoutMin: "30" } },
+      { type: "templateApplied", template: { ...template, timeoutMinutes } },
+    ]);
+    assert.equal(kept.form.timeoutMin, "30");
+    assert.equal(kept.form.description, "d");
+  }
+});
