@@ -361,6 +361,12 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		args = append(args,
 			"--proxy-server="+proxy,
 			"--proxy-bypass-list=<-loopback>",
+			// An HTTP proxy carries TCP only, so keep WebRTC, mDNS and QUIC off
+			// plain UDP while one is configured. Chromium reads only the last
+			// --disable-features: add further feature names to this one.
+			"--webrtc-ip-handling-policy=disable_non_proxied_udp",
+			"--disable-quic",
+			"--disable-features=WebRtcHideLocalIpsWithMdns",
 		)
 	}
 	if caSPKI != "" {
