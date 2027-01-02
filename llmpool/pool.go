@@ -52,6 +52,13 @@ const (
 	rateLimitRetryBaseDelay        = 250 * time.Millisecond
 	rateLimitRetryJitterSpan       = 500 * time.Millisecond // total base+jitter in [250ms, 750ms)
 	maxSingleMemberRetryAfterDelay = 5 * time.Second
+	// singleMemberConnRetries caps quick retries when the only usable profile is
+	// momentarily unreachable (e.g. a self-hosted model server that just started
+	// and has not opened its socket yet, or a brief network blip). One short retry
+	// bridges that race without delaying a genuine outage; it is deliberately not a
+	// model-reload bridge — a long reload still surfaces and the engine re-plans.
+	singleMemberConnRetries = 1
+	connRetryDelay          = time.Second
 )
 
 // Pool is an llm.Provider that fails over across an ordered chain of members.
@@ -135,6 +142,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 		var lastErr error
 		for i, m := range order {
 			rateLimitRetries := 0
+			connRetries := 0
 			for {
 				emitted := false
 				var held []llm.StreamEvent // message_start events not yet passed on
@@ -210,6 +218,17 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 					}
 					continue
 				}
+				if len(order) == 1 && connRetries < singleMemberConnRetries &&
+					isConnRefused(failed) && !isContextErr(ctx, failed) {
+					connRetries++
+					slog.Warn("[llmpool] single-profile endpoint unreachable, retrying once after a short delay",
+						"profile", m.Name, "model", m.Model, "delay", connRetryDelay, "reason", logReason(failed))
+					if err := p.sleepCtx(ctx, connRetryDelay); err != nil {
+						yield(llm.StreamEvent{}, err)
+						return
+					}
+					continue
+				}
 				if !tooLarge(lastErr) {
 					lastErr = failed
 				}
@@ -243,6 +262,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 	var lastErr error
 	for i, m := range order {
 		rateLimitRetries := 0
+		connRetries := 0
 		for {
 			// Each member starts from the caller's original request: a between_tools
 			// compatibility correction is retried on the same member only and must
@@ -296,6 +316,16 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 				slog.Warn("[llmpool] single-profile rate limit, retrying with jittered backoff",
 					"profile", m.Name, "model", m.Model, "delay", delay, "reason", logReason(err))
 				if sleepErr := p.sleepCtx(ctx, delay); sleepErr != nil {
+					return llm.Message{}, "", total, sleepErr
+				}
+				continue
+			}
+			if len(order) == 1 && connRetries < singleMemberConnRetries &&
+				isConnRefused(err) && !isContextErr(ctx, err) {
+				connRetries++
+				slog.Warn("[llmpool] single-profile endpoint unreachable, retrying once after a short delay",
+					"profile", m.Name, "model", m.Model, "delay", connRetryDelay, "reason", logReason(err))
+				if sleepErr := p.sleepCtx(ctx, connRetryDelay); sleepErr != nil {
 					return llm.Message{}, "", total, sleepErr
 				}
 				continue
@@ -377,6 +407,23 @@ func statusOf(err error) int {
 
 // tooLarge reports a 413 from the endpoint or its gateway.
 func tooLarge(err error) bool { return err != nil && statusOf(err) == 413 }
+
+// isConnRefused reports a pre-response transport dial failure (no HTTP status):
+// the endpoint was unreachable before any request or response byte was
+// exchanged, so retrying it cannot duplicate output. It matches only dial-time
+// refusals, not "connection reset", which can occur mid-exchange.
+func isConnRefused(err error) bool {
+	if err == nil || statusOf(err) != 0 {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, marker := range []string{"connection refused", "no route to host", "network is unreachable"} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
+}
 
 // exhausted wraps the error of a chain in which every profile failed. The harness
 // recognizes a 413 only as "status 413", so the other spellings that statusOf
