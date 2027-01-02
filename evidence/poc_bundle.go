@@ -2343,11 +2343,17 @@ func classifySensitiveHeader(name, value string) (prefix, kind, scheme string, s
 		return "", "", "", false
 	}
 
-	// Name-based catch-all for custom auth/session/token/secret headers.
-	for _, kw := range []string{"auth", "cookie", "token", "secret", "apikey", "api-key", "password", "passwd", "credential", "session", "jwt", "bearer", "csrf", "xsrf", "signature"} {
-		if strings.Contains(lower, kw) {
+	// Name-based catch-all for custom auth/session/token/secret/key headers, however
+	// the words are joined (X-Access-Key, X_Access_Key, X-AccessKey), and for every
+	// name that is sensitive as a field.
+	compact := sensitiveNameReplacer.Replace(lower)
+	for _, kw := range []string{"auth", "cookie", "token", "secret", "password", "passwd", "passphrase", "credential", "session", "jwt", "bearer", "csrf", "xsrf", "signature", "apikey", "accesskey", "privatekey", "signingkey", "masterkey", "encryptionkey", "subscriptionkey"} {
+		if strings.Contains(compact, kw) {
 			return "ARTEX_POC_AUTH_TOKEN", "header", "", true
 		}
+	}
+	if isSensitiveFieldName(name) {
+		return "ARTEX_POC_AUTH_TOKEN", "header", "", true
 	}
 
 	// Value-based catch-all for arbitrary header carrying a secret token.
@@ -2527,6 +2533,11 @@ func isSensitiveFieldName(name string) bool {
 	lower := strings.ToLower(trimmed)
 	if lower == "" {
 		return false
+	}
+	// A nested form name (user[password], auth[token][], accounts[0][api_key]) is
+	// sensitive when one of its parts is, like a nested JSON field.
+	if strings.ContainsAny(lower, "[]") {
+		return slices.ContainsFunc(strings.FieldsFunc(trimmed, func(r rune) bool { return r == '[' || r == ']' }), isSensitiveFieldName)
 	}
 	compact := lower
 	if strings.ContainsAny(lower, "_-") {
@@ -3319,16 +3330,20 @@ func jsonContainsSensitiveData(raw string, v any) bool {
 }
 
 func looksLikeFormBody(s string) bool {
-	if strings.ContainsAny(s, "\r\n<>{}[]") || !strings.Contains(s, "=") {
+	if strings.ContainsAny(s, "\r\n<>{}") || !strings.Contains(s, "=") {
 		return false
 	}
+	nested := false
 	for part := range strings.SplitSeq(s, "&") {
 		k, _, ok := strings.Cut(part, "=")
 		if !ok || k == "" || strings.ContainsAny(k, " \t") {
 			return false
 		}
+		nested = nested || reNestedFieldName.MatchString(k)
 	}
-	return true
+	// Brackets belong to a form only with a nested name; quotes and escapes next to
+	// them are code.
+	return !strings.ContainsAny(s, "[]") || nested && !strings.ContainsAny(s, "\"'`\\")
 }
 
 func looksLikeJSONBody(trimmed string) bool {
@@ -3772,7 +3787,8 @@ var (
 	reAuthBearerVal    = regexp.MustCompile(`(?i)^\s*(?:Bearer|Basic|Digest|Token|AWS4-HMAC-SHA256)\s+\S{6,}`)
 	reInlineAuthScheme = regexp.MustCompile(`(?i)\b(?:Bearer|Basic|AWS4-HMAC-SHA256)\s+[A-Za-z0-9._~+/=-]{6,}`)
 	reKeyAssign        = regexp.MustCompile(`([A-Za-z0-9_-]+)\s*["']?\s*[:=]`)
-	reInlineAssign     = regexp.MustCompile(`(?i)\b(password|passwd|pwd|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|csrf[_-]?token|xsrf[_-]?token|session[_-]?id)\b(\s*[:=]\s*)(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s&;,<>'"\r\n]{4,512}))`)
+	reInlineAssign     = regexp.MustCompile(`(?i)\b(password|passwd|pwd|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|csrf[_-]?token|xsrf[_-]?token|session[_-]?id)\b(\]*\s*[:=]\s*)(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s&;,<>'"\r\n]{4,512}))`)
+	reNestedFieldName  = regexp.MustCompile(`^[\w.-]+(?:\[[\w.-]*\])+$`)
 	rePlaceholderTok   = regexp.MustCompile(`\{\{(ARTEX_POC_[A-Z0-9_]+)\}\}`)
 	reValidParamEnv    = regexp.MustCompile(`^ARTEX_POC_[A-Z0-9_]+$`)
 )
