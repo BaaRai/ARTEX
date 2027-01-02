@@ -12,6 +12,8 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +23,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/llmpolicy"
@@ -50,6 +54,35 @@ type Config struct {
 	// using the provider (0 = that window unlimited).
 	RatePerSecond float64
 	RatePerMinute float64
+	// Provider quota/rate-limit gate, for endpoints whose plan limits how many
+	// requests may run at once or how closely they may start (tight per-key
+	// concurrency/cooldown limits are common on free and low tiers). Requests
+	// queue at the transport instead of failing against the limit; a queued
+	// request holds its slot until its response body is consumed, so streaming
+	// generation counts as in flight, not just response headers. The gate is
+	// shared process-wide per endpoint+key, so separately built providers for
+	// the same profile still respect one ceiling.
+	//
+	// MaxConcurrentRequests caps simultaneous in-flight requests and
+	// MinRequestInterval spaces request starts at least that far apart. Either
+	// may be set alone. RateLimitRetries is the number of extra transport-level
+	// attempts after a 429 (or a 403 whose body says the request was rejected
+	// for rate-limit/cooldown reasons, as some gateways report it), waiting
+	// RateLimitBackoff before the first retry and doubling it each time
+	// (honouring a longer Retry-After). Explicit quota/balance exhaustion is
+	// never retried: it still normalizes to 402 for immediate failover.
+	//
+	// Zero values inherit the ARTEX_LLM_MAX_CONCURRENT_REQUESTS /
+	// ARTEX_LLM_MIN_REQUEST_INTERVAL / ARTEX_LLM_RATE_LIMIT_RETRIES /
+	// ARTEX_LLM_RATE_LIMIT_BACKOFF environment variables; a negative value
+	// disables that part even when the environment sets it. With nothing set
+	// anywhere the gate and the extra retries are off, preserving the
+	// historical behaviour (the SDK's own connect retries still apply).
+	// RateLimitBackoff defaults to defaultRateLimitBackoff when retries are on.
+	MaxConcurrentRequests int
+	MinRequestInterval    time.Duration
+	RateLimitRetries      int
+	RateLimitBackoff      time.Duration
 	// ContextWindowK is the model's context window in K tokens (user-configured).
 	// CompactionWindow applies a 32K floor for compaction math; ContextWindowTokens
 	// does not, so routing and side-question budgets see the real window. 0 = default.
@@ -250,6 +283,13 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
 //	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials (unused for ollama)
+//
+// The optional provider quota/rate-limit gate (see Config.MaxConcurrentRequests)
+// is configured with ARTEX_LLM_MAX_CONCURRENT_REQUESTS (int),
+// ARTEX_LLM_MIN_REQUEST_INTERVAL (duration), ARTEX_LLM_RATE_LIMIT_RETRIES (int)
+// and ARTEX_LLM_RATE_LIMIT_BACKOFF (duration). Those are read when a provider's
+// HTTP client is built, so they apply to profile-configured providers too, not
+// only to the environment-configured one resolved here.
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
 	// fall through to anthropic, sending ANTHROPIC_API_KEY to the Ollama base URL.
@@ -633,6 +673,13 @@ func (t extraBodyTransport) RoundTrip(req *http.Request) (*http.Response, error)
 // retry loop treats every 429 as transient; normalizing only that response to
 // 402 lets a task router fail over immediately while retaining the original
 // response body for provider-specific classification and audit logs.
+//
+// When the operator configures the provider quota/rate-limit gate (see
+// Config.MaxConcurrentRequests), this transport additionally queues requests
+// through a shared concurrency/cooldown gate and retries rate-limit
+// rejections with exponential backoff instead of surfacing them as model
+// errors. Both are opt-in per profile/environment; nothing here keys off a
+// particular provider or hostname.
 type quotaAwareTransport struct {
 	base http.RoundTripper
 	// sessionHeaderKey, when non-empty, is the HTTP header name each request
@@ -642,6 +689,279 @@ type quotaAwareTransport struct {
 	// userAgent, when non-empty, is set as the User-Agent header on every request.
 	// Empty leaves the default UA untouched. See Config.UserAgent.
 	userAgent string
+	// gate, when non-nil, queues requests through the shared
+	// concurrency/cooldown gate. Nil disables gating.
+	gate *providerGate
+	// rateLimitRetries is the number of extra attempts after a rate-limit
+	// rejection (0 = never retry at this layer), waiting rateLimitBackoff
+	// before the first retry and doubling it each time.
+	rateLimitRetries int
+	rateLimitBackoff time.Duration
+}
+
+const (
+	// defaultRateLimitBackoff is the first cooldown wait when rate-limit
+	// retries are enabled without an explicit backoff. It doubles per retry.
+	defaultRateLimitBackoff = 8 * time.Second
+	// maxRateLimitBackoff caps the doubling (and any Retry-After) so a
+	// misconfigured retry count cannot park a request for hours.
+	maxRateLimitBackoff = 5 * time.Minute
+	// maxRateLimitRetries caps Config.RateLimitRetries for the same reason.
+	maxRateLimitRetries = 10
+	// maxRateLimitErrorBody bounds the 429/403 body read for quota and
+	// rate-limit classification. A larger body is passed through verbatim
+	// and unretried rather than buffered whole; only explicit quota
+	// exhaustion is still classified, from the bounded prefix.
+	maxRateLimitErrorBody = 64 << 10
+)
+
+// providerGate queues requests to one endpoint+key under a concurrency cap
+// and/or a minimum spacing between request starts. Callers queue instead of
+// failing against the provider's limit. A slot is held until the caller
+// releases it — the transport releases on response-body EOF/close, so a
+// streaming generation occupies its slot for its whole lifetime.
+type providerGate struct {
+	maxConcurrent int           // <=0 = no concurrency cap
+	minInterval   time.Duration // <=0 = no start spacing
+	sem           chan struct{} // nil when maxConcurrent <= 0
+
+	mu        sync.Mutex
+	lastStart time.Time // latest actual (committed) start time
+	// pending holds reserved-but-not-yet-started times by reservation id, so
+	// a cancelled waiter removes exactly its own reservation instead of
+	// restoring an earlier one that may itself have been cancelled.
+	pending map[uint64]time.Time
+	nextID  uint64
+}
+
+func newProviderGate(maxConcurrent int, minInterval time.Duration) *providerGate {
+	g := &providerGate{maxConcurrent: maxConcurrent, minInterval: minInterval}
+	if maxConcurrent > 0 {
+		g.sem = make(chan struct{}, maxConcurrent)
+	}
+	return g
+}
+
+// acquire waits for a concurrency slot and for this request's reserved start
+// time, then returns the release function. Context cancellation while
+// queueing returns the context error and frees the slot.
+func (g *providerGate) acquire(ctx context.Context) (func(), error) {
+	if g.sem != nil {
+		select {
+		case g.sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	release := func() {}
+	if g.sem != nil {
+		var once sync.Once
+		release = func() { once.Do(func() { <-g.sem }) }
+	}
+	if err := g.waitStart(ctx); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// waitStart reserves the next spaced start time and waits for it, without
+// taking a concurrency slot — acquire uses it for a request's first attempt
+// and the retry loop for every later attempt, so retries are spaced like any
+// other start and push later starts out by the same interval. The start is
+// reserved under the mutex before waiting, so concurrent waiters get
+// distinct, correctly spaced starts rather than all waking at the same
+// instant. A cancelled waiter removes only its own pending reservation:
+// lastStart records actual starts only, so cancelled reservations never
+// leave spacing debt behind for later requests. Waiters that reserved after
+// a cancelled one keep their (later) reserved times — spacing is preserved,
+// just not pulled forward.
+func (g *providerGate) waitStart(ctx context.Context) error {
+	if g.minInterval <= 0 {
+		return nil
+	}
+	now := time.Now()
+	g.mu.Lock()
+	latest := g.lastStart
+	for _, reserved := range g.pending {
+		if reserved.After(latest) {
+			latest = reserved
+		}
+	}
+	start := now
+	if earliest := latest.Add(g.minInterval); !latest.IsZero() && earliest.After(start) {
+		start = earliest
+	}
+	if g.pending == nil {
+		g.pending = make(map[uint64]time.Time)
+	}
+	id := g.nextID
+	g.nextID++
+	g.pending[id] = start
+	g.mu.Unlock()
+
+	for {
+		if wait := time.Until(start); wait > 0 {
+			t := time.NewTimer(wait)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				g.mu.Lock()
+				delete(g.pending, id)
+				g.mu.Unlock()
+				return ctx.Err()
+			}
+		}
+		g.mu.Lock()
+		now = time.Now()
+		// An earlier waiter may have woken late and actually started after
+		// its reservation; spacing is measured from actual starts, so push
+		// this start out rather than bunching up behind it.
+		if earliest := g.lastStart.Add(g.minInterval); !g.lastStart.IsZero() && earliest.After(now) {
+			start = earliest
+			g.pending[id] = start
+			g.mu.Unlock()
+			continue
+		}
+		delete(g.pending, id)
+		g.lastStart = now
+		g.mu.Unlock()
+		return nil
+	}
+}
+
+// providerGates is the process-wide registry of gates, keyed by endpoint
+// identity (resolved base URL + a hash of the API key — the key itself is
+// never stored). Per-key provider limits are process-wide facts, so providers
+// built separately for the same profile must share one gate; different
+// endpoints or keys get independent gates.
+var providerGates = struct {
+	sync.Mutex
+	byIdentity map[string]*providerGate
+}{byIdentity: make(map[string]*providerGate)}
+
+// sharedProviderGate returns the registered gate for identity, creating it on
+// first use. If the configured limits changed since registration (profile
+// edited in a running server), the gate is replaced: new requests queue on
+// the new limits while in-flight requests release their slots on the old
+// gate, so the two ceilings can briefly overlap during the changeover.
+func sharedProviderGate(identity string, maxConcurrent int, minInterval time.Duration) *providerGate {
+	providerGates.Lock()
+	defer providerGates.Unlock()
+	if g, ok := providerGates.byIdentity[identity]; ok &&
+		g.maxConcurrent == maxConcurrent && g.minInterval == minInterval {
+		return g
+	}
+	g := newProviderGate(maxConcurrent, minInterval)
+	providerGates.byIdentity[identity] = g
+	return g
+}
+
+// gateIdentity identifies the endpoint+key a gate protects without retaining
+// the credential. The endpoint is the resolved one provider construction
+// reaches (see CachePolicy): the Ollama default, then the OPENAI_BASE_URL /
+// ANTHROPIC_BASE_URL and public-endpoint fallbacks. Format is deliberately
+// absent — an openai and an openai-responses profile on the same endpoint
+// with the same key share one per-key limit, so they share one gate. A
+// keyless Ollama config resolves to the same placeholder key NewProvider
+// sends.
+func (c Config) gateIdentity() string {
+	format, base, apiKey := c.Format, strings.TrimSpace(c.BaseURL), c.APIKey
+	if format == FormatOllama {
+		format = llm.FormatOpenAI
+		if base == "" {
+			base = DefaultOllamaBaseURL
+		}
+		if strings.TrimSpace(apiKey) == "" {
+			apiKey = ollamaPlaceholderKey
+		}
+	}
+	if format == FormatBedrockGateway {
+		format = llm.FormatAnthropic
+	}
+	effective := affinityBaseURL(format, base)
+	sum := sha256.Sum256([]byte(apiKey))
+	return strings.ToLower(strings.TrimRight(strings.TrimSpace(effective), "/")) +
+		"\x00" + hex.EncodeToString(sum[:])
+}
+
+// releaseOnCloseBody releases a gate slot when the (streaming) response body
+// is fully read or closed, so concurrency counts generation, not just
+// response headers.
+type releaseOnCloseBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b *releaseOnCloseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.release()
+	}
+	return n, err
+}
+
+func (b *releaseOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.release()
+	return err
+}
+
+// isRateLimitBody reports whether a response body describes a rate-limit or
+// cooldown rejection. It exists for gateways that report those as 403 rather
+// than 429; the phrasing list is deliberately generic, and auth/permission
+// 403s (which say none of this) are never retried.
+func isRateLimitBody(body []byte) bool {
+	b := strings.ToLower(string(body))
+	for _, phrase := range []string{
+		"rate limit", "rate_limit", "too many requests",
+		"too many concurrent", "concurrent request", "concurrency limit",
+		"cooldown", "cooling down", "seconds between messages",
+	} {
+		if strings.Contains(b, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// retryAfterDelay parses a Retry-After header (delta-seconds or HTTP date),
+// returning 0 when absent or unparseable.
+func retryAfterDelay(header string, now time.Time) time.Duration {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(header); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if when, err := http.ParseTime(header); err == nil {
+		if d := when.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// rateLimitBackoffFor returns the wait before retry attempt (0-based):
+// the configured initial backoff doubled per attempt, raised to a longer
+// Retry-After when the provider sent one, capped at maxRateLimitBackoff.
+func (t quotaAwareTransport) rateLimitBackoffFor(attempt int, resp *http.Response) time.Duration {
+	backoff := t.rateLimitBackoff
+	if backoff <= 0 {
+		backoff = defaultRateLimitBackoff
+	}
+	for i := 0; i < attempt && backoff < maxRateLimitBackoff; i++ {
+		backoff *= 2
+	}
+	if d := retryAfterDelay(resp.Header.Get("Retry-After"), time.Now()); d > backoff {
+		backoff = d
+	}
+	return min(backoff, maxRateLimitBackoff)
 }
 
 func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -666,30 +986,150 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	capt := llmrec.CaptureFrom(req.Context())
 	capt.SetRequest(requestBodySnapshot(req))
 
-	resp, err := t.base.RoundTrip(req)
-	if err != nil || resp == nil {
-		return resp, err
+	// Queue through the gate when configured, instead of failing against the
+	// provider's concurrency/cooldown limit. The slot is held across any
+	// rate-limit retries below and until the response body is consumed.
+	var release func()
+	if t.gate != nil {
+		rel, gerr := t.gate.acquire(req.Context())
+		if gerr != nil {
+			// The request never reaches the transport, so nothing else
+			// will close its body.
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, gerr
+		}
+		release = rel
 	}
-	// Tee rather than read: a 200 is an SSE stream that must keep streaming. The
-	// 429 branch below reads through this wrapper, so its body lands in the
-	// capture before being replaced.
-	resp.Body = capt.TeeResponse(resp.StatusCode, resp.Body)
+	releaseGate := func() {
+		if release != nil {
+			release()
+		}
+	}
 
-	if resp.StatusCode != http.StatusTooManyRequests {
-		return resp, nil
+	var lastResp *http.Response // last rate-limit response, body restored
+	for attempt := 0; ; attempt++ {
+		attemptReq := req
+		if attempt > 0 {
+			// Replay needs a fresh body; without GetBody the retry loop is
+			// never entered, so a failure here just returns the last
+			// rate-limit response as-is.
+			bodyRC, berr := req.GetBody()
+			if berr != nil {
+				releaseGate()
+				return lastResp, nil
+			}
+			clone := req.Clone(req.Context())
+			clone.Body = bodyRC
+			attemptReq = clone
+		}
+		if attempt > 0 && t.gate != nil {
+			// A retry is a new request start: space it like one (and record
+			// it, so the next request spaces from the retry), without taking
+			// a second concurrency slot — this request still holds its own.
+			if gerr := t.gate.waitStart(req.Context()); gerr != nil {
+				// The retry clone never reaches the transport, so close
+				// its fresh body here instead of leaking it.
+				if attemptReq.Body != nil {
+					_ = attemptReq.Body.Close()
+				}
+				releaseGate()
+				return lastResp, nil
+			}
+		}
+		resp, err := t.base.RoundTrip(attemptReq)
+		if err != nil || resp == nil {
+			releaseGate()
+			return resp, err
+		}
+		// Tee rather than read: a 200 is an SSE stream that must keep
+		// streaming. The 429/403 branch below reads through this wrapper, so
+		// its body lands in the capture before being replaced.
+		resp.Body = capt.TeeResponse(resp.StatusCode, resp.Body)
+
+		// Inspect the body only when classification can change the outcome:
+		// a 429 (explicit quota exhaustion normalizes to 402) or a 403 that
+		// could still be retried as a rate-limit rejection. Any other 403 —
+		// retries off, exhausted, or an unreplayable body — passes through
+		// untouched, as it did before the gate existed; IsQuotaExhaustedResponse
+		// never fires for 403, so nothing is lost by not reading it.
+		inspect := resp.Body != nil && (resp.StatusCode == http.StatusTooManyRequests ||
+			(resp.StatusCode == http.StatusForbidden && t.rateLimitRetries > 0 &&
+				attempt < t.rateLimitRetries && req.GetBody != nil))
+		if !inspect {
+			if release != nil {
+				if resp.Body == nil {
+					releaseGate()
+				} else {
+					resp.Body = &releaseOnCloseBody{ReadCloser: resp.Body, release: release}
+				}
+			}
+			return resp, nil
+		}
+		// Bounded inspection: never buffer an unbounded error body just to
+		// classify it. An oversized or unreadable body is preserved verbatim
+		// (prefix + remainder) and returned unretried, with the gate slot
+		// held until the caller consumes it. The bounded prefix is still
+		// classified status-aware before the stream is restored, so an
+		// explicit quota exhaustion normalizes to 402 (and stops the SDK
+		// retrying it as a transient 429) even when the full body is
+		// oversized — exactly as a small body does below.
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRateLimitErrorBody+1))
+		if readErr != nil || len(body) > maxRateLimitErrorBody {
+			quotaExhausted := IsQuotaExhaustedResponse(resp.StatusCode, string(body))
+			resp.Body = &prefixBody{Reader: io.MultiReader(bytes.NewReader(body), resp.Body), Closer: resp.Body}
+			if quotaExhausted {
+				releaseGate()
+				if resp.StatusCode == http.StatusTooManyRequests {
+					resp.StatusCode = http.StatusPaymentRequired
+					resp.Status = "402 Payment Required"
+				}
+				return resp, nil
+			}
+			if release != nil {
+				resp.Body = &releaseOnCloseBody{ReadCloser: resp.Body, release: release}
+			}
+			return resp, nil
+		}
+		_ = resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		resp.ContentLength = int64(len(body))
+		// Explicit quota/balance exhaustion is not a cooldown: normalize to
+		// 402 for immediate failover and never retry it here.
+		if IsQuotaExhaustedResponse(resp.StatusCode, string(body)) {
+			releaseGate()
+			if resp.StatusCode == http.StatusTooManyRequests {
+				resp.StatusCode = http.StatusPaymentRequired
+				resp.Status = "402 Payment Required"
+			}
+			return resp, nil
+		}
+		// Retry rate-limit rejections with cooldown backoff instead of
+		// surfacing a model error, when the operator opted in. A 429 is a
+		// rate limit by definition; a 403 is retried only when its body says
+		// rate-limit/cooldown (some gateways report it that way), so auth
+		// 403s are never retried.
+		retryable := t.rateLimitRetries > 0 && attempt < t.rateLimitRetries &&
+			req.GetBody != nil && !IsQuotaExhaustedMessage(string(body)) &&
+			(resp.StatusCode == http.StatusTooManyRequests || isRateLimitBody(body))
+		if !retryable {
+			releaseGate()
+			return resp, nil
+		}
+		backoff := t.rateLimitBackoffFor(attempt, resp)
+		slog.Warn("[llm] rate limit, retrying after cooldown",
+			"status", resp.StatusCode, "attempt", attempt+1, "backoff", backoff.String())
+		lastResp = resp
+		timer := time.NewTimer(backoff)
+		select {
+		case <-timer.C:
+		case <-req.Context().Done():
+			timer.Stop()
+			releaseGate()
+			return resp, nil
+		}
 	}
-	body, readErr := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	resp.ContentLength = int64(len(body))
-	if readErr != nil {
-		return resp, nil
-	}
-	if IsQuotaExhaustedResponse(resp.StatusCode, string(body)) {
-		resp.StatusCode = http.StatusPaymentRequired
-		resp.Status = "402 Payment Required"
-	}
-	return resp, nil
 }
 
 // requestBodySnapshot copies an outgoing request body without consuming it.
@@ -758,11 +1198,48 @@ func (c Config) quotaAwareHTTPClient(sessionHeaderKey string) (*http.Client, err
 		transport.ResponseHeaderTimeout = header
 		base = transport
 	}
-	return &http.Client{Transport: quotaAwareTransport{
+	maxConcurrent := resolveGateInt(c.MaxConcurrentRequests, "ARTEX_LLM_MAX_CONCURRENT_REQUESTS")
+	minInterval := resolveGateDuration(c.MinRequestInterval, "ARTEX_LLM_MIN_REQUEST_INTERVAL")
+	retries := resolveGateInt(c.RateLimitRetries, "ARTEX_LLM_RATE_LIMIT_RETRIES")
+	backoff := resolveGateDuration(c.RateLimitBackoff, "ARTEX_LLM_RATE_LIMIT_BACKOFF")
+	qt := quotaAwareTransport{
 		base:             newLLMTimeoutTransport(base, header, idle),
 		sessionHeaderKey: strings.TrimSpace(sessionHeaderKey),
 		userAgent:        strings.TrimSpace(c.UserAgent),
-	}}, nil
+		rateLimitRetries: min(max(retries, 0), maxRateLimitRetries),
+		rateLimitBackoff: backoff,
+	}
+	if maxConcurrent > 0 || minInterval > 0 {
+		qt.gate = sharedProviderGate(c.gateIdentity(), max(maxConcurrent, 0), max(minInterval, 0))
+	}
+	return &http.Client{Transport: qt}, nil
+}
+
+// resolveGateInt applies the gate fields' tri-state: a positive config value
+// wins, a negative one disables the part outright, and zero inherits the
+// environment variable (invalid or non-positive env values mean disabled,
+// matching the timeout env parsing).
+func resolveGateInt(configured int, envKey string) int {
+	if configured != 0 {
+		return configured
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(envKey)))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+// resolveGateDuration is resolveGateInt for duration-valued gate settings.
+func resolveGateDuration(configured time.Duration, envKey string) time.Duration {
+	if configured != 0 {
+		return configured
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(os.Getenv(envKey)))
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return d
 }
 
 // MaxUserAgentLen bounds a custom User-Agent value. Generous for real UA strings
