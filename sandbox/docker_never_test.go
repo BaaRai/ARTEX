@@ -22,13 +22,14 @@ const dockerNets = `[
  {"Name":"lan","Driver":"macvlan","IPAM":{"Config":[{"Subnet":"192.168.1.0/24","Gateway":"192.168.1.1"}]}}]`
 
 // fakeProxyDocker is a Docker API for Exec on task "n1". It records the Env of
-// the last proxy created, the proxies created, and the removals by name.
+// the last proxy created, the proxies created, and the removals by ID.
 type fakeProxyDocker struct {
 	mu               sync.Mutex
 	nets             string // GET /networks body; "" answers 500
 	env              []string
 	workerEnv        []string
 	creates, removes int
+	proxyAlive       bool
 }
 
 func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
@@ -49,13 +50,31 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 				"Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "n1"}})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte(`{}`))
-		case "DELETE /containers/artex-egress-n1":
+		case "GET /containers/artex-egress-n1/json":
+			// The stale proxy is cleared by inspected ID after its
+			// ownership labels verify, never by name.
+			if !f.proxyAlive {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": "egress-n1",
+				"Config": map[string]any{"Labels": map[string]string{
+					LabelManagedBy: ManagedByRunner,
+					LabelTask:      "n1",
+					LabelComponent: ComponentProxy,
+				}},
+			})
+		case "GET /containers/artex-worker-n1/json":
+			w.WriteHeader(http.StatusNotFound)
+		case "DELETE /containers/egress-n1":
 			f.removes++
+			f.proxyAlive = false
 		case "POST /containers/create":
 			var spec struct{ Env []string }
 			_ = json.NewDecoder(r.Body).Decode(&spec)
 			if r.URL.Query().Get("name") == "artex-egress-n1" {
-				f.env, f.creates = spec.Env, f.creates+1
+				f.env, f.creates, f.proxyAlive = spec.Env, f.creates+1, true
 			} else {
 				f.workerEnv = spec.Env
 			}
@@ -175,7 +194,9 @@ func TestDockerProxyNeverListFailsClosed(t *testing.T) {
 			t.Errorf("networks %q: Exec with a new scope succeeded", nets)
 		}
 		f.mu.Lock()
-		if f.creates != 1 || f.removes != 2 {
+		// One removal by verified ID: the first create has no holder to
+		// clear, then the scope change removes the running proxy.
+		if f.creates != 1 || f.removes != 1 {
 			t.Errorf("networks %q: %d proxies created, %d removed; want the first removed and no second", nets, f.creates, f.removes)
 		}
 		f.mu.Unlock()

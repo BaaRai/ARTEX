@@ -452,16 +452,97 @@ func TestCreateConflictPersistent409GivesUpBounded(t *testing.T) {
 		LabelComponent + "=" + ComponentProxy,
 		"remove only that inspected container by its ID, not by name",
 		"do not remove it if the labels do not match",
-		"resume",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("exhausted reclaim error missing %q: %v", want, err)
 		}
+	}
+	// No resume advice: recovery must not steer the operator back into a
+	// path that could remove a holder before its labels are verified.
+	if strings.Contains(err.Error(), "resume") {
+		t.Fatalf("exhausted reclaim error advises resuming the task: %v", err)
 	}
 	if strings.Contains(err.Error(), "stale runner-managed") {
 		t.Fatalf("exhausted reclaim error assumes the unchecked final holder is ours: %v", err)
 	}
 	if fake.creates != 4 {
 		t.Fatalf("want 4 creates (initial plus three reclaim cycles), got %d", fake.creates)
+	}
+}
+
+// TestRemoveOwnedContainerRemovesVerifiedHolderByID: the pre-create stale
+// cleanup on the resume/recovery path must inspect the name holder, verify
+// its ownership labels, and remove only that inspected container by ID,
+// never by name. Extra labels from an older spec (landlock mode, memory
+// profile) do not make a same-task holder foreign.
+func TestRemoveOwnedContainerRemovesVerifiedHolderByID(t *testing.T) {
+	fake := &fakeDockerConflict{holder: &holderSpec{
+		id: "stale-worker-id",
+		labels: labels{
+			LabelTask:      "t1",
+			LabelComponent: ComponentWorker,
+			LabelManagedBy: ManagedByRunner,
+			LabelLandlock:  "old-mode",
+		},
+	}}
+	b := newConflictBackend(t, fake)
+	if err := b.removeOwnedContainer(context.Background(), "artex-worker-t1", "t1", ComponentWorker); err != nil {
+		t.Fatalf("removeOwnedContainer = %v, want verified holder removed", err)
+	}
+	if len(fake.removes) != 1 || fake.removes[0] != "stale-worker-id" {
+		t.Fatalf("want removal by verified holder ID only, got removes %v", fake.removes)
+	}
+}
+
+// TestRemoveOwnedContainerRefusesUnverifiedHolder: a holder whose labels do
+// not prove this runner created it for the same task and component must
+// never be removed, by name or by ID. This is the foreign container that
+// took the deterministic worker/proxy name while the task was paused.
+func TestRemoveOwnedContainerRefusesUnverifiedHolder(t *testing.T) {
+	for name, holderLabels := range map[string]labels{
+		"foreign":         {},
+		"other task":      {LabelTask: "t2", LabelComponent: ComponentWorker, LabelManagedBy: ManagedByRunner},
+		"other component": {LabelTask: "t1", LabelComponent: ComponentProxy, LabelManagedBy: ManagedByRunner},
+		"other manager":   {LabelTask: "t1", LabelComponent: ComponentWorker, LabelManagedBy: "someone-else"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeDockerConflict{holder: &holderSpec{id: "unverified-id", labels: holderLabels}}
+			b := newConflictBackend(t, fake)
+			if err := b.removeOwnedContainer(context.Background(), "artex-worker-t1", "t1", ComponentWorker); err == nil {
+				t.Fatal("removeOwnedContainer removed an unverified holder")
+			}
+			if len(fake.removes) != 0 {
+				t.Fatalf("unverified holder must never be removed, got removes %v", fake.removes)
+			}
+		})
+	}
+}
+
+// TestRemoveOwnedContainerVanishedHolderIsNoOp: inspect 404 means nothing
+// holds the name, so no removal is issued at all.
+func TestRemoveOwnedContainerVanishedHolderIsNoOp(t *testing.T) {
+	fake := &fakeDockerConflict{holder: nil}
+	b := newConflictBackend(t, fake)
+	if err := b.removeOwnedContainer(context.Background(), "artex-worker-t1", "t1", ComponentWorker); err != nil {
+		t.Fatalf("removeOwnedContainer = %v, want nil for a free name", err)
+	}
+	if len(fake.removes) != 0 {
+		t.Fatalf("free name must not trigger any remove, got removes %v", fake.removes)
+	}
+}
+
+// TestRemoveOwnedContainerRefusesHolderWithoutID: matching labels without
+// an inspected ID cannot authorise a removal, since removal is by ID only.
+func TestRemoveOwnedContainerRefusesHolderWithoutID(t *testing.T) {
+	fake := &fakeDockerConflict{holder: &holderSpec{
+		id:     "",
+		labels: labels{LabelTask: "t1", LabelComponent: ComponentWorker, LabelManagedBy: ManagedByRunner},
+	}}
+	b := newConflictBackend(t, fake)
+	if err := b.removeOwnedContainer(context.Background(), "artex-worker-t1", "t1", ComponentWorker); err == nil {
+		t.Fatal("removeOwnedContainer accepted a holder with no ID")
+	}
+	if len(fake.removes) != 0 {
+		t.Fatalf("holder without ID must never be removed, got removes %v", fake.removes)
 	}
 }

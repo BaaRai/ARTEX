@@ -27,6 +27,7 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 	var proxyDeletes int
 	var workerCreates int
 	proxySeq := 0
+	currentProxy := ""
 
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -36,13 +37,30 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 			_, _ = w.Write([]byte("{}"))
 		case "GET /networks":
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
-		case "DELETE /containers/artex-egress-6":
+		case "GET /containers/artex-egress-6/json":
+			// The stale proxy is cleared by inspected ID after its
+			// ownership labels verify, never by name.
+			mu.Lock()
+			id := currentProxy
+			mu.Unlock()
+			if id == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": id,
+				"Config": map[string]any{"Labels": map[string]string{
+					LabelManagedBy: ManagedByRunner,
+					LabelTask:      "6",
+					LabelComponent: ComponentProxy,
+				}},
+			})
+		case "DELETE /containers/proxy-1", "DELETE /containers/proxy-2", "DELETE /containers/proxy-3":
 			mu.Lock()
 			proxyDeletes++
+			currentProxy = ""
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/artex-worker-6":
-			w.WriteHeader(http.StatusNotFound)
 		case "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
@@ -56,6 +74,7 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 				mu.Lock()
 				proxySeq++
 				id := fmt.Sprintf("proxy-%d", proxySeq)
+				currentProxy = id
 				proxyEnvs = append(proxyEnvs, spec.Env)
 				mu.Unlock()
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
@@ -124,8 +143,10 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 	if workerCreates != 1 {
 		t.Fatalf("workerCreates = %d, want 1 (proxy should update without recreating worker)", workerCreates)
 	}
-	if proxyDeletes != 3 || len(proxyEnvs) != 3 {
-		t.Fatalf("proxyDeletes=%d len(proxyEnvs)=%d, want 3/3", proxyDeletes, len(proxyEnvs))
+	// Two deletions by verified ID: the first create has no holder to
+	// clear, then each scope change removes the previous proxy.
+	if proxyDeletes != 2 || len(proxyEnvs) != 3 {
+		t.Fatalf("proxyDeletes=%d len(proxyEnvs)=%d, want 2/3", proxyDeletes, len(proxyEnvs))
 	}
 	if got := envVal(proxyEnvs[0], "ARTEX_SCOPE_DOMAINS"); got != "" {
 		t.Fatalf("initial ARTEX_SCOPE_DOMAINS = %q, want empty", got)
@@ -383,6 +404,7 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "9"}
 	var mu sync.Mutex
 	proxySeq := 0
+	currentProxy := ""
 	started := false
 	stalled := make(chan struct{})
 	var stallOnce sync.Once
@@ -398,17 +420,34 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 			_, _ = w.Write([]byte("{}"))
 		case "GET /networks":
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
-		case "DELETE /containers/artex-egress-9":
+		case "GET /containers/artex-egress-9/json":
+			// The stale proxy is cleared by inspected ID after its
+			// ownership labels verify, never by name.
+			mu.Lock()
+			id := currentProxy
+			mu.Unlock()
+			if id == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": id,
+				"Config": map[string]any{"Labels": map[string]string{
+					LabelManagedBy: ManagedByRunner,
+					LabelTask:      "9",
+					LabelComponent: ComponentProxy,
+				}},
+			})
+		case "DELETE /containers/proxy-1", "DELETE /containers/proxy-2":
 			mu.Lock()
 			stall := started
+			currentProxy = ""
 			mu.Unlock()
 			if stall {
 				stallOnce.Do(func() { close(stalled) })
 				<-release
 			}
 			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/artex-worker-9":
-			w.WriteHeader(http.StatusNotFound)
 		case "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
@@ -417,6 +456,7 @@ func TestDockerBackendExecReportsProxyAddrWhileLifecycleStalls(t *testing.T) {
 				mu.Lock()
 				proxySeq++
 				id := fmt.Sprintf("proxy-%d", proxySeq)
+				currentProxy = id
 				mu.Unlock()
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
 			case "artex-worker-9":
