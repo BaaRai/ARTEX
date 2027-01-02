@@ -1185,10 +1185,10 @@ func TestReconcileDoesNotPromoteTaskWithPendingMirroredCleanup(t *testing.T) {
 // must not proceed with a task-wide kill: it no longer owns the stop.
 func TestDelayedMirroredCleanupAfterPauseAndRequeueKeepsSuccessor(t *testing.T) {
 	m, s, task := newSandboxPauseTestTask(t)
-	defer restoreConcurrencySetting(t, m)()
-	if err := m.SetConcurrency(false, 1); err != nil {
-		t.Fatal(err)
-	}
+	// Pause schedules a background dequeue. Keep it from reapplying the
+	// persisted pause while this test simulates a requeue only in memory
+	// and delivers the original cleanup callback.
+	s.restoringTasks.Store(true)
 	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
@@ -1218,8 +1218,10 @@ func TestDelayedMirroredCleanupAfterPauseAndRequeueKeepsSuccessor(t *testing.T) 
 	})
 	chatCtx, cancelChat := context.WithCancelCause(context.Background())
 	defer cancelChat(context.Canceled)
+	s.chatMu.Lock()
 	s.chatCancel[task.ID] = cancelChat
 	s.chatTurn[task.ID] = 2
+	s.chatMu.Unlock()
 	// The delayed callback for the original queue hold arrives now.
 	s.cleanupMirroredStop(t.Context(), task, mirrored.pause, mirrored.chatTurn, mirrored.token)
 	if cleanups.Load() != 1 {
