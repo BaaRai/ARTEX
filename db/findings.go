@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/cvss"
+	"github.com/Autumn-27/artex/knowledge"
 )
 
 // MaxDerivedFindingNameRunes bounds a finding name auto-derived from summary or
@@ -1174,6 +1175,13 @@ type FindingPatch struct {
 	// archive snapshot would otherwise discard it). There is deliberately
 	// no score field: score and rating are always derived.
 	CVSSVector *string
+	// CWE is the reporter-cited MITRE CWE id. It is canonicalized through the
+	// embedded catalog before anything is written and "" clears it (NULL), so
+	// a hand edit cannot introduce an id the catalog does not resolve. The
+	// archive gate does not apply: unlike a CVSS vector, the cited id is not
+	// part of the vector's derived score, and a stale snapshot restores the
+	// id the operator cited rather than discarding it.
+	CWE *string
 }
 
 // PatchFinding applies every set field in one transaction, together with the
@@ -1194,6 +1202,14 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 			return "", false, false, err
 		}
 		p.CVSSVector = &canonical
+	}
+	// Canonicalize only when the catalog resolves the id: an off-catalog id
+	// is stored verbatim (the HTTP handler rejects it with a 400 first), so
+	// a direct caller never has its value silently blanked.
+	if p.CWE != nil && strings.TrimSpace(*p.CWE) != "" {
+		if id := knowledge.CanonicalCWE(*p.CWE); id != "" {
+			p.CWE = &id
+		}
 	}
 	inTx := d.withTx
 	if p.Status != nil {
@@ -1250,6 +1266,11 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 		}
 		if p.CVSSVector != nil {
 			if err := setFindingCVSSVectorTx(ctx, tx, id, nodeID, strings.TrimSpace(*p.CVSSVector)); err != nil {
+				return err
+			}
+		}
+		if p.CWE != nil {
+			if err := setFindingCWE(ctx, tx, id, nodeID, strings.TrimSpace(*p.CWE)); err != nil {
 				return err
 			}
 		}
@@ -1315,6 +1336,29 @@ func setFindingCVSSVectorTx(ctx context.Context, tx *sql.Tx, id int64, nodeID sq
 	_, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
 		SET payload = jsonb_set(payload, '{cvss_vector}', to_jsonb($1::text))
 		WHERE id = $2`, vector, nodeID.Int64)
+	return err
+}
+
+// setFindingCWE mirrors the same shape as setFindingCVSSVectorTx: "" clears
+// the column to NULL, and the node payload loses the key entirely rather than
+// holding an empty string — a payload without "cwe" is what "never cited"
+// looks like, and compactFinding treats "" as absent anyway.
+func setFindingCWE(ctx context.Context, tx *sql.Tx, id int64, nodeID sql.NullInt64, cwe string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE findings SET cwe=NULLIF($1, '') WHERE id=$2`, cwe, id); err != nil {
+		return err
+	}
+	if !nodeID.Valid {
+		return nil
+	}
+	if cwe == "" {
+		_, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+			SET payload = payload - 'cwe'
+			WHERE id = $1`, nodeID.Int64)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+		SET payload = jsonb_set(payload, '{cwe}', to_jsonb($1::text))
+		WHERE id = $2`, cwe, nodeID.Int64)
 	return err
 }
 

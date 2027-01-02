@@ -32,6 +32,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
@@ -3826,7 +3827,7 @@ func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 }
 
 // patchFinding partially updates a finding: any subset of
-// {status, severity, name, vulnclass, report_state, cvss_vector}.
+// {status, severity, name, vulnclass, report_state, cvss_vector, cwe}.
 // The id is the standalone findings-table id (DTO finding_id). Severity edits are
 // mirrored onto the originating exploration node so the per-task view stays in
 // sync. Returns the updated finding DTO.
@@ -3843,6 +3844,7 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		Name        *string         `json:"name"`
 		VulnClass   *string         `json:"vulnclass"`
 		CVSSVector  *string         `json:"cvss_vector"` // "" clears the vector
+		CWE         *string         `json:"cwe"`         // "" clears the cited id
 		CVSSScore   json.RawMessage `json:"cvss_score"`
 		CVSSRating  json.RawMessage `json:"cvss_rating"`
 	}
@@ -3854,8 +3856,8 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "cvss_score and cvss_rating are computed from cvss_vector and cannot be set")
 		return
 	}
-	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector")
+	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.CVSSVector == nil && body.CWE == nil {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/cvss_vector/cwe")
 		return
 	}
 	if body.CVSSVector != nil && strings.TrimSpace(*body.CVSSVector) != "" {
@@ -3865,6 +3867,17 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body.CVSSVector = &canonical
+	}
+	// An id the embedded catalog does not resolve is a 400, not a silent
+	// drop: report_finding can drop one and still record the finding, but a
+	// caller editing a field by hand wants to know the id was rejected.
+	if body.CWE != nil && strings.TrimSpace(*body.CWE) != "" {
+		id := knowledge.CanonicalCWE(*body.CWE)
+		if id == "" {
+			writeErr(w, 400, "bad cwe: \""+strings.TrimSpace(*body.CWE)+"\" is not in the embedded MITRE CWE catalog")
+			return
+		}
+		body.CWE = &id
 	}
 	if body.Status != nil && !db.ValidFindingStatus(*body.Status) {
 		writeErr(w, 400, "bad status: "+*body.Status)
@@ -3901,6 +3914,7 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		Name:        body.Name,
 		VulnClass:   body.VulnClass,
 		CVSSVector:  body.CVSSVector,
+		CWE:         body.CWE,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskArchiveState) {
