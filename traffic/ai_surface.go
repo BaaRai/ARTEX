@@ -166,9 +166,9 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 
 		_, reqHeaders := parseStoredRequestHead(reqHead)
 		_, _, respHeaders := parseStoredResponseHead(respHead)
-		decodedResp := respBody
-		if enc := findHeaderValue(respHeaders, "Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-			if dec, derr := identityResponseBody(bytes.NewReader(respBody), enc); derr == nil {
+		decodedResp := accessDechunk(respHeaders, respBody)
+		if enc := contentEncodingHeader(respHeaders); enc != "" && !strings.EqualFold(enc, "identity") {
+			if dec, derr := identityResponseBody(bytes.NewReader(decodedResp), enc); derr == nil {
 				decodedResp = dec
 			}
 		}

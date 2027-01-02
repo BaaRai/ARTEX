@@ -90,7 +90,7 @@ func normalizeBedrockBaseURL(raw string) string {
 
 func validateBedrockBaseURL(baseURL, model string) (*url.URL, error) {
 	u, err := url.Parse(baseURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
 		return nil, errors.New("Bedrock requires an HTTPS base URL (HTTP only for localhost)")
 	}
 	if strings.TrimSpace(model) == "" || strings.ContainsAny(model, "?#\r\n") {

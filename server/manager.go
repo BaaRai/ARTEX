@@ -58,6 +58,7 @@ type Task struct {
 	ParentRef          string  `json:"parent_ref,omitempty"`     // parent task id (orchestration spawn record)
 	LLMProfileID       *int64  `json:"llm_profile_id,omitempty"` // LLM profile to run this task's planner/worker; nil = use the globally active profile
 	LLMProfileIDs      []int64 `json:"llm_profile_ids,omitempty"`
+	readyLLMProfileIDs []int64 // the entries of LLMProfileIDs that are not excluded; rotation picks from them
 	ActiveLLMProfileID *int64  `json:"active_llm_profile_id,omitempty"`
 	LLMChainRevision   int64   `json:"-"`
 	LLMFailoverState   string  `json:"llm_failover_state,omitempty"`
@@ -330,9 +331,15 @@ func (t *Task) llmStateSnapshot() taskLLMState {
 }
 
 // nextRotatedProfile returns the chain head for the NEXT claimed worker
-// intent under per-intent rotation (#85): strict round-robin over the task's
-// chain. The active head stays authoritative for every non-worker role and for
-// failover ordering; rotation only distributes worker lanes across heads.
+// intent under per-intent rotation (#85): round-robin over the profiles of the
+// task's chain that are not excluded. An excluded one is passed over, because
+// its turn would fall back to the active head and run there on top of the
+// head's own share. The whole chain is cycled when no profile is known to be
+// ready: on a new task before its first model call, where nothing is excluded
+// yet, and with every profile excluded, where the provider resolver reports the
+// exhausted chain. The active head stays authoritative for every non-worker
+// role and for failover ordering; rotation only distributes worker lanes across
+// heads.
 func (t *Task) nextRotatedProfile() (int64, bool) {
 	t.llmMu.RLock()
 	defer t.llmMu.RUnlock()
@@ -342,12 +349,18 @@ func (t *Task) nextRotatedProfile() (int64, bool) {
 	if !t.LLMRotate || len(ids) == 0 {
 		return 0, false
 	}
-	pick := ids[t.rotateNext%len(ids)]
-	t.rotateNext++
-	return pick, true
+	next := t.rotateNext % len(ids)
+	for i := range ids {
+		if at := (next + i) % len(ids); slices.Contains(t.readyLLMProfileIDs, ids[at]) {
+			next = at
+			break
+		}
+	}
+	t.rotateNext = next + 1
+	return ids[next], true
 }
 
-func (t *Task) setLLMState(profileID, activeID *int64, profileIDs []int64, revision int64, state, reason string, rotate ...bool) bool {
+func (t *Task) setLLMState(profileID, activeID *int64, profileIDs, readyIDs []int64, revision int64, state, reason string, rotate ...bool) bool {
 	t.llmMu.Lock()
 	defer t.llmMu.Unlock()
 	if revision < t.LLMChainRevision {
@@ -359,6 +372,7 @@ func (t *Task) setLLMState(profileID, activeID *int64, profileIDs []int64, revis
 	t.LLMProfileID = cloneInt64Ptr(profileID)
 	t.ActiveLLMProfileID = cloneInt64Ptr(activeID)
 	t.LLMProfileIDs = append(t.LLMProfileIDs[:0], profileIDs...)
+	t.readyLLMProfileIDs = append(t.readyLLMProfileIDs[:0], readyIDs...)
 	t.LLMChainRevision = revision
 	t.LLMFailoverState = state
 	t.LLMFailoverReason = reason
@@ -1483,7 +1497,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
 		LLMProfileID:  pt.LLMProfileID,
-		LLMProfileIDs: append([]int64(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID, LLMRotate: pt.LLMRotate,
+		LLMProfileIDs: append([]int64(nil), pt.LLMProfileIDs...), readyLLMProfileIDs: append([]int64(nil), pt.ReadyLLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID, LLMRotate: pt.LLMRotate,
 		LLMChainRevision: pt.LLMChainRevision,
 		LLMFailoverState: pt.LLMFailoverState, LLMFailoverReason: pt.LLMFailoverReason,
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
@@ -1882,7 +1896,7 @@ func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activePr
 	}
 	m.mu.Lock()
 	if task := m.tasks[id]; task != nil {
-		task.setLLMState(pt.LLMProfileID, pt.ActiveLLMProfileID, pt.LLMProfileIDs, pt.LLMChainRevision, pt.LLMFailoverState, pt.LLMFailoverReason, pt.LLMRotate)
+		task.setLLMState(pt.LLMProfileID, pt.ActiveLLMProfileID, pt.LLMProfileIDs, pt.ReadyLLMProfileIDs, pt.LLMChainRevision, pt.LLMFailoverState, pt.LLMFailoverReason, pt.LLMRotate)
 	}
 	m.mu.Unlock()
 	// Terminal tasks do not reopen budget-blocked intents: no worker is running for

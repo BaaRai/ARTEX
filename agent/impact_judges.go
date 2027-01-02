@@ -1088,12 +1088,13 @@ func judgeRace(cited []citedExchange) impactVerdict {
 	if len(proofs) == 0 {
 		return onlyBaseline("a race condition")
 	}
-	// The same request sent alone and refused.
+	// The same request sent alone and refused (matching host and sticky headers).
 	controlRefused := func(id string) bool {
 		return slices.ContainsFunc(cited, func(x citedExchange) bool {
 			return x.ID == id && slices.ContainsFunc(cited, func(y citedExchange) bool {
 				return y.role == "baseline" && y.race == nil && refusedBySecond(y.Answer.Status) &&
-					y.Method == x.Method && y.URL == x.URL && string(y.Body) == string(x.Body)
+					y.Method == x.Method && y.URL == x.URL && string(y.Body) == string(x.Body) &&
+					sameRaceControlHeaders(x, y)
 			})
 		})
 	}
@@ -1108,4 +1109,40 @@ func judgeRace(cited []citedExchange) impactVerdict {
 		return impactVerdict{refuse: "a race condition is claimed, but the target accepted the repeated request only once in the whole cited batch: " + impactStatuses(proofs) + "."}
 	}
 	return impactVerdict{doubt: "the cited exchanges do not show that one state change happened more often than it may. Cite the accepted attempts of one RaceHTTP round, and as a baseline the same request being refused when it is repeated one after the other."}
+}
+
+func sameRaceControlHeaders(x, y citedExchange) bool {
+	xhOrigin := (&impactItem{citedExchange: x}).hostOrigin()
+	yhOrigin := (&impactItem{citedExchange: y}).hostOrigin()
+	if xhOrigin != yhOrigin || xhOrigin == "\x00multiple-host" {
+		return false
+	}
+	// The caller already compared the bodies; their size must not hide the headers.
+	x.Body, y.Body = nil, nil
+	xv, xok := traffic.RequestValues(x.AccessExchange)
+	yv, yok := traffic.RequestValues(y.AccessExchange)
+	if !xok || !yok {
+		return false
+	}
+	xh, yh := map[string]string{}, map[string]string{}
+	for _, v := range xv {
+		if v.InHead() {
+			xh[v.Place+" "+v.Name] = v.Value
+		}
+	}
+	for _, v := range yv {
+		if v.InHead() {
+			yh[v.Place+" "+v.Name] = v.Value
+		}
+	}
+	keys := slices.AppendSeq(slices.Collect(maps.Keys(xh)), maps.Keys(yh))
+	slices.Sort(keys)
+	for _, k := range slices.Compact(keys) {
+		va, inA := xh[k]
+		vb, inB := yh[k]
+		if (inA != inB || va != vb) && impactStickyHead(k, va, vb) {
+			return false
+		}
+	}
+	return true
 }

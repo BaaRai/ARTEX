@@ -214,13 +214,24 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Derive bare version tag
+        id: ver
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          bare="${GITHUB_REF_NAME#v}"
+          if [[ ! "$bare" =~ ^[0-9]+(\.[0-9]+){2,3}(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::unexpected release tag format: ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          echo "bare=${bare}" >> "$GITHUB_OUTPUT"
       - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ghcr.io/baarai/artex-${{ matrix.name }}
           tags: |
             type=ref,event=tag
-            type=semver,pattern={{version}}
+            type=raw,value=${{ steps.ver.outputs.bare }},enable=${{ steps.ver.outputs.bare != '' }}
             type=raw,value=latest
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -237,18 +248,29 @@ jobs:
           sbom: true
       - name: Verify the image pulls anonymously
         if: github.event_name == 'push'
+        shell: bash
         run: |
-          tag="${GITHUB_REF_NAME}"
-          image="ghcr.io/baarai/artex-${{ matrix.name }}:${tag}"
           cfg="$(mktemp -d)"
-          for attempt in 1 2 3; do
-            if DOCKER_CONFIG="$cfg" docker manifest inspect "$image" >/dev/null; then
-              exit 0
+          trap 'rm -rf "$cfg"' EXIT
+          tags=("${GITHUB_REF_NAME}")
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            tags+=("${GITHUB_REF_NAME#v}")
+          fi
+          for tag in "${tags[@]}"; do
+            image="ghcr.io/baarai/artex-${{ matrix.name }}:${tag}"
+            ok=0
+            for attempt in 1 2 3; do
+              if DOCKER_CONFIG="$cfg" docker manifest inspect "$image" >/dev/null; then
+                ok=1
+                break
+              fi
+              sleep 10
+            done
+            if [ "$ok" -ne 1 ]; then
+              echo "anonymous pull of $image is denied or missing; check tag publication and package visibility" >&2
+              exit 1
             fi
-            sleep 10
           done
-          echo "anonymous pull of $image is denied; set the package visibility to Public" >&2
-          exit 1
       # The Dockerfile runtime stages fail closed on a wrong-architecture binary
       # (#1589), but check the published manifest too: pull each platform and read
       # the ELF machine at offset 18 (little-endian; amd64 is 3e00, arm64 is b700).
@@ -299,6 +321,17 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Derive bare version tag
+        id: ver
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          bare="${GITHUB_REF_NAME#v}"
+          if [[ ! "$bare" =~ ^[0-9]+(\.[0-9]+){2,3}(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::unexpected release tag format: ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          echo "bare=${bare}" >> "$GITHUB_OUTPUT"
       - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
@@ -307,7 +340,7 @@ jobs:
             ${{ vars.DOCKERHUB_ENABLED == 'true' && vars.DOCKERHUB_IMAGE || '' }}
           tags: |
             type=ref,event=tag
-            type=semver,pattern={{version}}
+            type=raw,value=${{ steps.ver.outputs.bare }},enable=${{ steps.ver.outputs.bare != '' }}
             type=raw,value=latest
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -329,15 +362,27 @@ jobs:
       # Use an empty Docker config so the registry login above cannot mask it.
       - name: Verify the image pulls anonymously
         if: github.event_name == 'push'
+        shell: bash
         run: |
           repo="${GITHUB_REPOSITORY,,}"
-          tag="${GITHUB_REF_NAME}"
           cfg="$(mktemp -d)"
-          for attempt in 1 2 3; do
-            if DOCKER_CONFIG="$cfg" docker manifest inspect "ghcr.io/${repo}:${tag}" >/dev/null; then
-              exit 0
+          trap 'rm -rf "$cfg"' EXIT
+          tags=("${GITHUB_REF_NAME}")
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            tags+=("${GITHUB_REF_NAME#v}")
+          fi
+          for tag in "${tags[@]}"; do
+            image="ghcr.io/${repo}:${tag}"
+            ok=0
+            for attempt in 1 2 3; do
+              if DOCKER_CONFIG="$cfg" docker manifest inspect "$image" >/dev/null; then
+                ok=1
+                break
+              fi
+              sleep 10
+            done
+            if [ "$ok" -ne 1 ]; then
+              echo "anonymous pull of $image is denied or missing; check tag publication and package visibility" >&2
+              exit 1
             fi
-            sleep 10
           done
-          echo "anonymous pull of ghcr.io/${repo}:${tag} is denied; set the package visibility to Public" >&2
-          exit 1

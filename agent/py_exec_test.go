@@ -1976,3 +1976,356 @@ func TestPyProcRunReportsSendFailedOnClosedPeer(t *testing.T) {
 		t.Fatal("expected proc to be marked ended after send failure")
 	}
 }
+
+// Regression coverage for startup-lock serialization in py_exec.client():
+// 1. concurrent first-open of the same session spawns once and reuses the socket,
+// 2. reset acquires the startup lock before dialing so it never kills a replacement,
+// 3. a non-reset waiter re-dials and reuses a socket started while it waited,
+// 4. socket.timeout during dial returns a structured timeout without kill(None),
+// 5. lock-wait timeout returns the structured startup error.
+func TestPyExecConnectRedialAndLockTimeout(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("py_exec startup lock test mocks Linux-only memfd_create/SO_PEERCRED")
+	}
+	t.Parallel()
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	scriptPath := filepath.Join(t.TempDir(), "py_exec.py")
+	if err := os.WriteFile(scriptPath, []byte(pyExecSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	driver := `
+import ast, fcntl, io, json, os, select, signal, socket, struct, sys, tempfile, threading, time, types
+from contextlib import ExitStack
+from unittest import mock
+
+path = sys.argv[1]
+src = open(path, encoding="utf-8").read()
+tree = ast.parse(src)
+keep = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.Assign, ast.ClassDef, ast.FunctionDef))
+    and not (isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "role" for t in n.targets))
+]
+mod = types.ModuleType("py_exec_test")
+exec(compile(ast.Module(body=keep, type_ignores=[]), path, "exec"), mod.__dict__)
+
+def make_opt(td, reset=False):
+    return {
+        "dir": td,
+        "session": "main",
+        "reset": reset,
+        "cap": 4,
+        "timeout_ms": 5000,
+        "max_output": 65536,
+        "max_status": 4096,
+        "who": "test",
+        "pids": os.path.join(td, "no_pids."),
+        "spare": 10,
+    }
+
+class ThreadLocalStdout:
+    def __init__(self):
+        self.tls = threading.local()
+    def attach(self, buf):
+        self.tls.buf = buf
+    @property
+    def buffer(self):
+        return self.tls.buf
+    def flush(self):
+        pass
+
+def make_harness(td):
+    state = {
+        "mu": threading.Lock(),
+        "active": None,
+        "starts": 0,
+        "killed_pids": [],
+        "unlinks": [],
+        "dial_events": [],
+        "opened_fds": [],
+        "fail_connect": None,
+        "on_start": None,
+        "on_block": None,
+    }
+    real_open = open
+    real_pipe = os.pipe
+    real_unlink = os.unlink
+    real_flock = fcntl.flock
+    real_close = os.close
+    tls = threading.local()
+    stdout = ThreadLocalStdout()
+    memfd_path = os.path.join(td, "_memfd")
+
+    def fake_open(p, *args, **kwargs):
+        if p == "/proc/self/cmdline":
+            return io.BytesIO(b"python3\0-c\0src\0")
+        return real_open(p, *args, **kwargs)
+
+    def fake_flock(f, op):
+        try:
+            res = real_flock(f, op)
+            if op & fcntl.LOCK_EX:
+                tls.held = True
+            elif op & fcntl.LOCK_UN:
+                tls.held = False
+            return res
+        except BlockingIOError:
+            cb = state["on_block"]
+            if cb:
+                cb()
+            raise
+
+    def fake_pipe():
+        r, w = real_pipe()
+        tls.last_pipe = (r, w)
+        with state["mu"]:
+            state["opened_fds"].append(r)
+        return r, w
+
+    def fake_fork():
+        with state["mu"]:
+            state["starts"] += 1
+            pid = 100 + state["starts"]
+            cb = state["on_start"]
+        if cb:
+            cb(pid)
+        with state["mu"]:
+            state["active"] = {"pid": pid}
+        with real_open(os.path.join(td, "main.s"), "wb") as sf:
+            sf.write(b"sock")
+        os.write(tls.last_pipe[1], b"ok")
+        return 1
+
+    def fake_wait():
+        return (999, 0)
+
+    def fake_memfd_create(_name):
+        fd = os.open(memfd_path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+        with state["mu"]:
+            state["opened_fds"].append(fd)
+        return fd
+
+    def cleanup_fds():
+        for fd in state["opened_fds"]:
+            try:
+                real_close(fd)
+            except OSError:
+                pass
+        state["opened_fds"].clear()
+
+    def fake_killpg(pid, _sig):
+        with state["mu"]:
+            state["killed_pids"].append(pid)
+
+    def fake_unlink(p):
+        with state["mu"]:
+            state["unlinks"].append(os.path.basename(p))
+        real_unlink(p)
+
+    class FakeConn:
+        def __init__(self, _family):
+            self.session = None
+            self.write_fd = None
+            self.r_dummy, self.w_dummy = real_pipe()
+            self.closed = False
+        def settimeout(self, _t):
+            pass
+        def connect(self, p):
+            held = bool(getattr(tls, "held", False))
+            err = state["fail_connect"]
+            if err is not None:
+                with state["mu"]:
+                    state["dial_events"].append(("error", held, os.path.basename(p)))
+                raise err
+            with state["mu"]:
+                sess = state["active"]
+                state["dial_events"].append((sess["pid"] if sess else None, held, os.path.basename(p)))
+            if sess is None:
+                raise FileNotFoundError(p)
+            self.session = sess
+        def getsockopt(self, _lvl, _opt, _len):
+            return struct.pack("3i", self.session["pid"], 0, 0)
+        def fileno(self):
+            return self.r_dummy
+        def sendall(self, data):
+            msg = json.loads(data.decode())
+            mark = msg["mark"].encode()
+            os.write(self.write_fd, b"ok\n" + mark + b'{"exit": 0}\n')
+            real_close(self.write_fd)
+            self.write_fd = None
+        def close(self):
+            if self.closed:
+                return
+            self.closed = True
+            if self.write_fd is not None:
+                real_close(self.write_fd)
+                self.write_fd = None
+            real_close(self.r_dummy)
+            real_close(self.w_dummy)
+
+    def fake_send_fds(conn, _bufs, fds):
+        conn.write_fd = os.dup(fds[0])
+
+    def run_client(opt):
+        buf = io.BytesIO()
+        stdout.attach(buf)
+        tls.held = False
+        code = None
+        try:
+            mod.client(opt, "pass")
+        except SystemExit as e:
+            code = e.code
+        finally:
+            tls.held = False
+        raw = buf.getvalue()
+        head, _, rest = raw.partition(b"\n")
+        return code, json.loads(head.decode()), rest
+
+    def enter_patches(stack):
+        stack.enter_context(mock.patch("builtins.open", fake_open))
+        stack.enter_context(mock.patch.object(fcntl, "flock", fake_flock))
+        stack.enter_context(mock.patch.object(signal, "signal", lambda *a, **kw: None))
+        stack.enter_context(mock.patch.object(mod.os, "pipe", fake_pipe))
+        stack.enter_context(mock.patch.object(mod.os, "fork", fake_fork))
+        stack.enter_context(mock.patch.object(mod.os, "wait", fake_wait))
+        stack.enter_context(mock.patch.object(mod.os, "memfd_create", fake_memfd_create))
+        stack.enter_context(mock.patch.object(mod.os, "killpg", fake_killpg))
+        stack.enter_context(mock.patch.object(mod.os, "unlink", fake_unlink))
+        stack.enter_context(mock.patch.object(mod.socket, "socket", FakeConn))
+        stack.enter_context(mock.patch.object(mod.socket, "send_fds", fake_send_fds))
+        stack.enter_context(mock.patch.object(sys, "stdout", stdout))
+        stack.callback(cleanup_fds)
+
+    return state, enter_patches, run_client, real_open
+
+# Case 1: Concurrent first-open of the same session name spawns once and reuses.
+with tempfile.TemporaryDirectory() as td:
+    state, enter_patches, run_client, _ = make_harness(td)
+    b_waiting = threading.Event()
+    a_started = threading.Event()
+    results = {}
+    def on_start(_pid):
+        a_started.set()
+        assert b_waiting.wait(5), "second caller never waited on startup lock"
+    state["on_start"] = on_start
+    state["on_block"] = b_waiting.set
+    with ExitStack() as st:
+        enter_patches(st)
+        t1 = threading.Thread(target=lambda: results.setdefault("a", run_client(make_opt(td, reset=False))))
+        t2 = threading.Thread(target=lambda: results.setdefault("b", run_client(make_opt(td, reset=False))))
+        t1.start()
+        assert a_started.wait(5), "first caller never entered start()"
+        t2.start()
+        t1.join(5)
+        t2.join(5)
+    assert not t1.is_alive() and not t2.is_alive(), "concurrent first-open hung"
+    assert state["starts"] == 1, f"expected 1 start, got {state['starts']}"
+    assert state["killed_pids"] == [], f"unexpected kills: {state['killed_pids']}"
+    assert results["a"][1] == {"new": True, "line": '{"exit": 0}', "cut": False}, f"a={results['a']}"
+    assert results["b"][1] == {"line": '{"exit": 0}', "cut": False}, f"b={results['b']}"
+    assert results["a"][2] == b"ok\n" and results["b"][2] == b"ok\n", f"a={results['a']} b={results['b']}"
+    assert results["a"][0] is False and results["b"][0] is False
+
+# Case 2: Reset acquires the startup lock before dialing so it never kills a replaced session.
+with tempfile.TemporaryDirectory() as td:
+    state, enter_patches, run_client, real_open = make_harness(td)
+    state["active"] = {"pid": 101}
+    with real_open(os.path.join(td, "main.s"), "wb") as sf:
+        sf.write(b"s1")
+    r_waiting = threading.Event()
+    state["on_block"] = r_waiting.set
+    out = {}
+    with ExitStack() as st:
+        enter_patches(st)
+        lockf = open(os.path.join(td, "lock"), "w")
+        try:
+            fcntl.flock(lockf, fcntl.LOCK_EX)
+            t = threading.Thread(target=lambda: out.setdefault("r", run_client(make_opt(td, reset=True))))
+            t.start()
+            assert r_waiting.wait(5), "reset caller never waited on startup lock"
+            pre_release_dials = list(state["dial_events"])
+            state["active"] = {"pid": 202}
+        finally:
+            lockf.close()
+        t.join(5)
+    assert not t.is_alive(), "reset caller hung"
+    assert pre_release_dials == [], f"reset dialed before acquiring lock: {pre_release_dials}"
+    assert state["dial_events"] and state["dial_events"][0][1] is True, f"first dial did not hold lock: {state['dial_events']}"
+    assert state["killed_pids"] == [202], f"killed={state['killed_pids']} want [202]"
+    assert state["starts"] == 1, f"starts={state['starts']}"
+    assert out["r"][1] == {"new": True, "line": '{"exit": 0}', "cut": False}, f"r={out['r']}"
+    assert out["r"][2] == b"ok\n", f"r={out['r']}"
+    assert out["r"][0] is False, f"r={out['r']}"
+
+# Case 3: Non-reset waiter re-dials and reuses a socket created while waiting on the lock.
+with tempfile.TemporaryDirectory() as td:
+    state, enter_patches, run_client, real_open = make_harness(td)
+    r_waiting = threading.Event()
+    state["on_block"] = r_waiting.set
+    out = {}
+    with ExitStack() as st:
+        enter_patches(st)
+        lockf = open(os.path.join(td, "lock"), "w")
+        try:
+            fcntl.flock(lockf, fcntl.LOCK_EX)
+            t = threading.Thread(target=lambda: out.setdefault("b", run_client(make_opt(td, reset=False))))
+            t.start()
+            assert r_waiting.wait(5), "waiter never hit startup lock"
+            state["active"] = {"pid": 202}
+            with real_open(os.path.join(td, "main.s"), "wb") as sf:
+                sf.write(b"s2")
+        finally:
+            lockf.close()
+        t.join(5)
+    assert not t.is_alive(), "waiter hung"
+    assert state["starts"] == 0, f"starts={state['starts']}"
+    assert state["killed_pids"] == [], f"killed={state['killed_pids']}"
+    assert state["unlinks"] == [], f"unlinks={state['unlinks']}"
+    assert out["b"][1] == {"line": '{"exit": 0}', "cut": False}, f"b={out['b']}"
+    assert out["b"][2] == b"ok\n", f"b={out['b']}"
+    assert out["b"][0] is False, f"b={out['b']}"
+
+# Case 4: socket.timeout during dial returns a structured timeout without calling kill(None).
+with tempfile.TemporaryDirectory() as td:
+    state, enter_patches, run_client, _ = make_harness(td)
+    state["fail_connect"] = socket.timeout("dial timed out")
+    with ExitStack() as st:
+        enter_patches(st)
+        code, status, _ = run_client(make_opt(td, reset=False))
+    assert status.get("timeout") is True, f"status={status}"
+    assert state["killed_pids"] == [], f"killed={state['killed_pids']}"
+    assert code is False, f"code={code}"
+
+# Case 5: Lock wait timeout returns the structured startup error before acquisition.
+with tempfile.TemporaryDirectory() as td:
+    state, enter_patches, run_client, _ = make_harness(td)
+    clock = [100.0]
+    def advance_clock():
+        clock[0] += 20.0
+    state["on_block"] = advance_clock
+    out = {}
+    with ExitStack() as st:
+        enter_patches(st)
+        st.enter_context(mock.patch.object(mod.time, "monotonic", lambda: clock[0]))
+        lockf = open(os.path.join(td, "lock"), "w")
+        try:
+            fcntl.flock(lockf, fcntl.LOCK_EX)
+            t = threading.Thread(target=lambda: out.setdefault("res", run_client(make_opt(td, reset=False))))
+            t.start()
+            t.join(5)
+        finally:
+            lockf.close()
+    assert not t.is_alive(), "lock-timeout caller hung"
+    code, status, _ = out["res"]
+    assert status.get("error") == "another session of the task is still starting", f"status={status}"
+    assert state["starts"] == 0 and state["killed_pids"] == []
+    assert code is False, f"code={code}"
+`
+	cmd := exec.Command(py, "-c", driver, scriptPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("connect/redial regression test failed: %v\n%s", err, out)
+	}
+}

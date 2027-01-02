@@ -23,6 +23,22 @@ export function parseBuildCpus(raw) {
 }
 
 /**
+ * Parse an optional fixed build ID from `NEXT_BUILD_ID`.
+ * By default Next.js puts a random ID in every page, so two builds of one source
+ * tree differ. A packager can set this to a value that changes with the source, such
+ * as the version or commit. The ID is part of asset URLs, so only letters, digits,
+ * `.`, `_` and `-` are accepted; an empty or invalid value returns `undefined`.
+ *
+ * @param {string | undefined} raw
+ * @returns {string | undefined}
+ */
+export function parseBuildId(raw) {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(trimmed) ? trimmed : undefined;
+}
+
+/**
  * Build the Next.js configuration for the given environment.
  *
  * @param {Record<string, string | undefined>} [env]
@@ -36,6 +52,8 @@ export function createNextConfig(env = process.env) {
   const isMock = env.NEXT_PUBLIC_MOCK === "1";
   // Constrained-RAM hosts can cap static generation workers via `NEXT_BUILD_CPUS=1`.
   const buildCpus = parseBuildCpus(env.NEXT_BUILD_CPUS);
+  // Reproducible builds can fix the build ID via `NEXT_BUILD_ID`.
+  const buildId = parseBuildId(env.NEXT_BUILD_ID);
 
   /** @type {import("next").NextConfig} */
   let modeConfig;
@@ -73,6 +91,7 @@ export function createNextConfig(env = process.env) {
       removeConsole: env.NODE_ENV === "production",
     },
     ...(buildCpus !== undefined ? { experimental: { cpus: buildCpus } } : {}),
+    ...(buildId !== undefined ? { generateBuildId: () => buildId } : {}),
     ...modeConfig,
   };
 }
