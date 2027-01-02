@@ -37,6 +37,7 @@ type sideQuestionState struct {
 	pending      map[string]sidequestion.Snapshot
 	expiring     map[string]chan struct{} // session key to retention commit completion
 	persistedAt  map[string]time.Time     // last successful checkpoint per session
+	persistErr   map[string]string        // last logged checkpoint error per session
 	seen         map[string][2]int64
 	runs         map[string]sideRun
 	done         chan struct{}
@@ -63,6 +64,7 @@ func newSideQuestionState() *sideQuestionState {
 		pending:     make(map[string]sidequestion.Snapshot),
 		expiring:    make(map[string]chan struct{}),
 		persistedAt: make(map[string]time.Time),
+		persistErr:  make(map[string]string),
 		seen:        make(map[string][2]int64),
 		runs:        make(map[string]sideRun),
 		done:        make(chan struct{}),
@@ -99,7 +101,7 @@ func (s *Server) initSideQuestions() {
 		return
 	}
 	if err := s.m.pg.InterruptSideRequests(s.ctx); err != nil {
-		log.Printf("[btw] recover: %v", err)
+		log.Printf("WARN [btw] recover: %s", sideRetentionLogError(err))
 	}
 	s.ctx = sidequestion.WithPublisher(s.ctx, s.side.publish)
 	go func() {
@@ -184,7 +186,9 @@ func (s *Server) flushSideSnapshotsAt(ctx context.Context, tick time.Time, taskI
 		err := s.saveSideSnapshot(writeCtx, snap)
 		cancel()
 		if err != nil && !errors.Is(err, db.ErrSideParentGone) {
-			log.Printf("[btw] checkpoint persistence: %v", err)
+			if s.sidePersistErrorChanged(snap.Parent.Key(), err) {
+				log.Printf("WARN [btw] checkpoint persistence: %s", sideRetentionLogError(err))
+			}
 			if firstErr == nil {
 				firstErr = errors.New("side-question checkpoint persistence failed")
 			}
@@ -208,6 +212,27 @@ func (s *Server) flushSideSnapshotsAt(ctx context.Context, tick time.Time, taskI
 	return nil
 }
 
+// sidePersistErrorChanged reports whether this session's checkpoint failure
+// class is new, so a permanent error retried every tick does not flood logs.
+// Only the sanitized class is compared/stored; raw driver messages can contain
+// row data and must not be copied into durable logs.
+func (s *Server) sidePersistErrorChanged(key string, err error) bool {
+	if s.side == nil {
+		return true
+	}
+	s.side.mu.Lock()
+	defer s.side.mu.Unlock()
+	if s.side.persistErr == nil {
+		s.side.persistErr = make(map[string]string)
+	}
+	msg := sideRetentionLogError(err)
+	if s.side.persistErr[key] == msg {
+		return false
+	}
+	s.side.persistErr[key] = msg
+	return true
+}
+
 // Callers hold commands. Leave a snapshot visible to readers while saving it,
 // and retain any newer capture or failed write for the next flush.
 func (s *Server) saveSideSnapshot(ctx context.Context, snap sidequestion.Snapshot) error {
@@ -220,6 +245,7 @@ func (s *Server) saveSideSnapshot(ctx context.Context, snap sidequestion.Snapsho
 		s.side.persistedAt[key] = time.Now()
 	}
 	s.side.mu.Lock()
+	delete(s.side.persistErr, key)
 	if cur, ok := s.side.pending[key]; ok && cur.RunID == snap.RunID && cur.Version == snap.Version {
 		delete(s.side.pending, key)
 	}
@@ -588,15 +614,20 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 		}
 	}()
 	lastSave := time.Now()
+	var lastPersistError string
 	persist := func() (bool, error) {
 		e.Sequence++
 		writeCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 		defer stop()
 		ok, err := s.m.pg.UpdateSideRequest(writeCtx, e)
 		if err != nil {
-			log.Printf("[btw] answer persistence: %v", err)
+			if reason := sideRetentionLogError(err); reason != lastPersistError {
+				log.Printf("WARN [btw] answer persistence: %s", reason)
+				lastPersistError = reason
+			}
 			return true, err
 		}
+		lastPersistError = ""
 		return ok, nil
 	}
 	memory, runErr := s.m.pg.SideMemory(ctx, e)
