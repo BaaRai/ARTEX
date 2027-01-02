@@ -152,18 +152,22 @@ jobs:
           cp web/package-lock.json "$SRC/web/"
           sbom="dist/artex-${TAG}.cdx.json"
           "$SYFT" scan "dir:$SRC" --source-name artex --source-version "$TAG" -o "cyclonedx-json=$sbom"
-          grep -q '"pkg:golang/' "$sbom" || { echo "::error::SBOM has no pkg:golang entries"; exit 1; }
-          grep -q '"pkg:npm/' "$sbom" || { echo "::error::SBOM has no pkg:npm entries"; exit 1; }
+          quality="dist/artex-${TAG}.sbom-quality.json"
           echo "SBOM_PATH=$sbom" >> "$GITHUB_ENV"
+          echo "SBOM_QUALITY_PATH=$quality" >> "$GITHUB_ENV"
+          set -o pipefail
+          python3 scripts/sbom_quality.py "$sbom" "$quality" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: release-metadata
           path: |
             dist/SHA256SUMS
             ${{ env.SBOM_PATH }}
+            ${{ env.SBOM_QUALITY_PATH }}
       - name: Release body from CHANGELOG.md
         env:
           TAG: ${{ github.ref_name }}
