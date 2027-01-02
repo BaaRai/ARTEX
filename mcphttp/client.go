@@ -175,7 +175,7 @@ func redirectPolicy(base *url.URL) func(*http.Request, []*http.Request) error {
 			return errors.New("mcp: stopped after 10 redirects")
 		}
 		if !sameOrigin(base, req.URL) {
-			return fmt.Errorf("mcp: refusing a redirect to another origin: %s", req.URL.Redacted())
+			return errors.New("mcp: refusing a redirect to another origin")
 		}
 		return nil
 	}
@@ -185,10 +185,21 @@ func redirectPolicy(base *url.URL) func(*http.Request, []*http.Request) error {
 func parseMCPURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("mcp url: %w", err)
+		// Never quote the URL or url.Parse's error (which quotes its
+		// input): the endpoint may carry credentials in userinfo or query.
+		return nil, errors.New("mcp url: invalid URL")
 	}
 	if originKey(u) == "" {
-		return nil, fmt.Errorf("mcp url must be an absolute http or https URL with a host: %q", raw)
+		return nil, errors.New("mcp url must be an absolute http or https URL with a host")
+	}
+	// url.Parse accepts a numeric port outside 1..65535; left through, it
+	// only fails downstream, where the transport error echoes the full
+	// configured URL (query token included) for both HTTP and SSE.
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, errors.New("mcp url port must be between 1 and 65535")
+		}
 	}
 	return u, nil
 }
@@ -349,7 +360,7 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 		}
 		u, err := url.Parse(candidate)
 		if err != nil {
-			return "", fmt.Errorf("mcp sse endpoint URL: %w", err)
+			return "", errors.New("mcp sse endpoint URL is invalid")
 		}
 		if u.User != nil {
 			return "", errors.New("mcp sse endpoint must not carry userinfo")
@@ -359,7 +370,10 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 			abs = base.ResolveReference(u)
 		}
 		if !sameOrigin(base, abs) {
-			return "", fmt.Errorf("mcp sse endpoint %q is not on the configured origin", abs.Redacted())
+			// Constant reason only: the advertised endpoint may carry a
+			// session token in its query, and Redacted() strips just the
+			// password.
+			return "", errors.New("mcp sse endpoint is not on the configured origin")
 		}
 		return abs.String(), nil
 	}
