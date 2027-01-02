@@ -82,6 +82,9 @@ type MCPRequest struct {
 	TimeoutMS    int             `json:"timeout_ms"`
 	ScopeDomains []string        `json:"scope_domains,omitempty"`
 	ScopeCIDRs   []string        `json:"scope_cidrs,omitempty"`
+	// ReferenceHosts are the task's operator-configured reference hosts, kept
+	// apart from ScopeDomains as in ExecRequest.
+	ReferenceHosts []string `json:"reference_hosts,omitempty"`
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
@@ -133,7 +136,7 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture}
+	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, ReferenceHosts: req.ReferenceHosts, DenyRules: req.DenyRules, Capture: req.Capture}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
@@ -144,7 +147,7 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.WorkerMemoryProfile = profile
-	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.Capture = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules, scope.Capture
+	req.ScopeDomains, req.ScopeCIDRs, req.ReferenceHosts, req.DenyRules, req.Capture = scope.ScopeDomains, scope.ScopeCIDRs, scope.ReferenceHosts, scope.DenyRules, scope.Capture
 	b, ok := rs.backend.(MCPRunner)
 	if !ok {
 		writeRunnerErr(w, 400, "task-scoped stdio MCP requires the Docker backend")

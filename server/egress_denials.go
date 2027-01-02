@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -34,6 +35,7 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 	// approved now when that scope covers it, whichever of the two opened it.
 	// A read error marks nothing approved.
 	var grants []db.ScopeEgress
+	var references []string
 	if info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, id); err == nil {
 		for _, d := range info.ScopeDomains {
 			kind := "domain"
@@ -52,8 +54,15 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 				grants = append(grants, db.ScopeEgress{Kind: "cidr", Value: cidr, Port: port})
 			}
 		}
+		refCIDRs := info.ScopeCIDRs
+		if agent.SandboxDropsPrivateScopeCIDRs(context.Background()) {
+			refCIDRs = sandbox.FilterPrivateScopeCIDRs(refCIDRs)
+		}
+		if _, applied, _, refErr := sandbox.EgressScopeWithReferenceHosts(info.ScopeDomains, refCIDRs, info.ReferenceHosts); refErr == nil {
+			references = sandbox.UnblockedReferenceHosts(applied, info.DenyRules)
+		}
 	}
-	return egressDenials(entries, grants)
+	return egressDenialsWithReferences(entries, grants, references)
 }
 
 func splitWireDomainPort(s string) (string, int) {
@@ -109,10 +118,17 @@ func splitWireCIDRPort(s string) (string, int) {
 	return s, 0
 }
 
-// egressDenials reduces the audit entries (oldest first) to the (host, port)
-// destinations whose last decision is a deny, deny_port, or resolve_failed and
-// marks the ones the grants cover.
+// egressDenials reduces the audit entries without reference hosts.
 func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []agent.EgressDeniedHost {
+	return egressDenialsWithReferences(entries, grants, nil)
+}
+
+// egressDenialsWithReferences reduces the audit entries (oldest first) to the
+// (host, port) destinations whose last decision is a deny, deny_port, or
+// resolve_failed and marks the ones the task scope grants cover (Approved) or
+// the operator reference_hosts list opens for this task (Reference, when no
+// scope grant covers the destination).
+func egressDenialsWithReferences(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress, references []string) []agent.EgressDeniedHost {
 	type destKey struct {
 		host string
 		port int
@@ -136,11 +152,13 @@ func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []
 	}
 	var out []agent.EgressDeniedHost
 	for k, l := range latest {
+		approved := egressGrantedPort(k.host, k.port, grants)
+		reference := !approved && len(references) > 0 && sandbox.ReferenceHostMatches(references, k.host)
 		switch l.decision {
 		case "deny", sandbox.EgressDecisionDenyPort:
-			out = append(out, agent.EgressDeniedHost{Host: k.host, Port: k.port, LastDeny: l.ts, Approved: egressGrantedPort(k.host, k.port, grants)})
+			out = append(out, agent.EgressDeniedHost{Host: k.host, Port: k.port, LastDeny: l.ts, Approved: approved, Reference: reference})
 		case sandbox.EgressDecisionResolveFailed:
-			out = append(out, agent.EgressDeniedHost{Host: k.host, Port: k.port, LastDeny: l.ts, Approved: egressGrantedPort(k.host, k.port, grants), Unresolved: true})
+			out = append(out, agent.EgressDeniedHost{Host: k.host, Port: k.port, LastDeny: l.ts, Approved: approved, Reference: reference, Unresolved: true})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -262,6 +262,16 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
 		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
 	}
+	if len(req.ReferenceHosts) > MaxReferenceHosts {
+		return fmt.Errorf("%w: more than %d reference hosts", ErrBadRequest, MaxReferenceHosts)
+	}
+	if len(req.ReferenceHosts) > 0 {
+		refs, err := NormalizeReferenceHosts(req.ReferenceHosts)
+		if err != nil {
+			return fmt.Errorf("%w: reference_hosts: %v", ErrBadRequest, err)
+		}
+		req.ReferenceHosts = refs
+	}
 	if len(req.DenyRules) > MaxDenyRules {
 		return fmt.Errorf("%w: at most %d deny rules are allowed (got %d)", ErrBadRequest, MaxDenyRules, len(req.DenyRules))
 	}

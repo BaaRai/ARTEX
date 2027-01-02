@@ -186,6 +186,9 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if reporter, ok := rs.backend.(interface{ EgressUpstreamProxyConfigured() bool }); ok {
 		resp.EgressUpstreamProxyConfigured = reporter.EgressUpstreamProxyConfigured()
 	}
+	if reporter, ok := rs.backend.(interface{ DropsPrivateScopeCIDRs() bool }); ok {
+		resp.DropPrivateScopeCIDRs = reporter.DropsPrivateScopeCIDRs()
+	}
 	if dockerOK {
 		if reporter, ok := rs.backend.(interface {
 			InfrastructureNeverCIDRs(context.Context) ([]string, error)
@@ -272,11 +275,12 @@ func (rs *RunnerServer) handleEgressDial(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	scope := ExecRequest{
-		Argv:         []string{"true"},
-		ScopeDomains: req.ScopeDomains,
-		ScopeCIDRs:   req.ScopeCIDRs,
-		DenyRules:    req.DenyRules,
-		Capture:      req.Capture,
+		Argv:           []string{"true"},
+		ScopeDomains:   req.ScopeDomains,
+		ScopeCIDRs:     req.ScopeCIDRs,
+		ReferenceHosts: req.ReferenceHosts,
+		DenyRules:      req.DenyRules,
+		Capture:        req.Capture,
 	}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
@@ -290,6 +294,7 @@ func (rs *RunnerServer) handleEgressDial(w http.ResponseWriter, r *http.Request)
 	}
 	req.ScopeDomains = scope.ScopeDomains
 	req.ScopeCIDRs = scope.ScopeCIDRs
+	req.ReferenceHosts = scope.ReferenceHosts
 	req.DenyRules = scope.DenyRules
 	req.Capture = scope.Capture
 	b, ok := rs.backend.(EgressDialRunner)

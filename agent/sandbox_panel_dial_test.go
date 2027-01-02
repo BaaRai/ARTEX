@@ -157,6 +157,8 @@ type inProcessPanelDialBackend struct {
 	ensureCalls   int
 	dialedTargets []string
 	lastReq       sandbox.EgressDialRequest
+	execCalls     int
+	lastExecReq   sandbox.ExecRequest
 	proxy         *inProcessPanelProxy
 	proxyToken    string
 	proxyPolicyFP string
@@ -165,8 +167,12 @@ type inProcessPanelDialBackend struct {
 func (b *inProcessPanelDialBackend) Ping(context.Context) error           { return nil }
 func (b *inProcessPanelDialBackend) Recover(context.Context) (int, error) { return 0, nil }
 func (b *inProcessPanelDialBackend) WorkerCount() int                     { return 0 }
-func (b *inProcessPanelDialBackend) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
-	return sandbox.ExecResponse{}, nil
+func (b *inProcessPanelDialBackend) Exec(_ context.Context, _ string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	b.mu.Lock()
+	b.execCalls++
+	b.lastExecReq = req
+	b.mu.Unlock()
+	return sandbox.ExecResponse{ExitCode: 0}, nil
 }
 func (b *inProcessPanelDialBackend) CancelExec(context.Context, string, string) error { return nil }
 func (b *inProcessPanelDialBackend) Kill(context.Context, string) error               { return nil }
@@ -226,7 +232,12 @@ func (b *inProcessPanelDialBackend) EnsureEgressDial(_ context.Context, taskID s
 	old.close()
 
 	logger := sandbox.NewAppendEgressLogger(taskID, b.auditPath, io.Discard)
-	pol, err := sandbox.NewEgressPolicy(taskID, req.ScopeDomains, req.ScopeCIDRs, logger)
+	effectiveDomains, _, _, err := sandbox.EgressScopeWithReferenceHosts(req.ScopeDomains, req.ScopeCIDRs, req.ReferenceHosts)
+	if err != nil {
+		logger.Close()
+		return sandbox.EgressDialResponse{}, err
+	}
+	pol, err := sandbox.NewEgressPolicy(taskID, effectiveDomains, req.ScopeCIDRs, logger)
 	if err != nil {
 		logger.Close()
 		return sandbox.EgressDialResponse{}, err
@@ -1283,4 +1294,99 @@ func TestSandboxTaskDialStartupReadinessRetryAndNoRetryOn403(t *testing.T) {
 			t.Fatalf("proxyAttempts = %d on 403 policy denial, want 1 (no retries)", got)
 		}
 	})
+}
+
+func TestWebFetchReferenceHostSharesProxyScopeWithExec(t *testing.T) {
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "REF-OK")
+	}))
+	defer targetSrv.Close()
+	targetPort := targetSrv.Listener.Addr().(*net.TCPAddr).Port
+
+	const refHost = "ref.example.test"
+	auditPath := filepath.Join(t.TempDir(), "task-ref", "egress.jsonl")
+	proxyResolve := func(_ context.Context, host string) ([]netip.Addr, error) {
+		if strings.EqualFold(strings.TrimSuffix(host, "."), refHost) {
+			return []netip.Addr{netip.MustParseAddr("198.51.100.42")}, nil
+		}
+		return nil, errors.New("nxdomain")
+	}
+	panelResolve := func(context.Context, string) ([]netip.Addr, error) {
+		return nil, errors.New("panel nxdomain")
+	}
+	backend := &inProcessPanelDialBackend{
+		t:            t,
+		auditPath:    auditPath,
+		targetAddr:   targetSrv.Listener.Addr().String(),
+		proxyResolve: proxyResolve,
+	}
+	defer backend.Close()
+
+	const runnerTok = "test-runner-token-reference-host"
+	rs, err := sandbox.NewRunnerServer(runnerTok, "test", backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerSrv := httptest.NewServer(rs.Handler())
+	defer runnerSrv.Close()
+	client := sandbox.NewClient(runnerSrv.URL, runnerTok)
+	prev := CurrentSandboxExecutor()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: client})
+	t.Cleanup(func() { SetSandboxExecutor(prev) })
+
+	refs := []string{refHost}
+	ctx := sandbox.WithResolver(context.Background(), panelResolve)
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
+		TaskID:         "task-ref",
+		AuditLogPath:   auditPath,
+		ScopeDomains:   []string{"target.example.test"},
+		ReferenceHosts: refs,
+		RefreshScope: func(context.Context) ([]string, []string, error) {
+			return []string{"target.example.test"}, nil, nil
+		},
+		RefreshReferenceHosts: func(context.Context) ([]string, error) { return refs, nil },
+	})
+	ctx = WithWireRecorder(ctx, &fakeWireRecorder{})
+
+	wf := NewWebFetchTool(ctx, "", "")
+	in, _ := json.Marshal(map[string]any{"url": fmt.Sprintf("http://%s:%d/fetch", refHost, targetPort)})
+	res, err := wf.Call(ctx, in, &actool.ToolContext{})
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), "REF-OK") {
+		t.Fatalf("WebFetch reference host failed: err=%v res=%s", err, res.Flatten())
+	}
+
+	backend.mu.Lock()
+	dialReq := backend.lastReq
+	backend.mu.Unlock()
+	if !slices.Equal(dialReq.ReferenceHosts, refs) {
+		t.Fatalf("egress dial ReferenceHosts = %v, want %v", dialReq.ReferenceHosts, refs)
+	}
+	if !slices.Equal(dialReq.ScopeDomains, []string{"target.example.test"}) {
+		t.Fatalf("egress dial ScopeDomains = %v, want base scope only", dialReq.ScopeDomains)
+	}
+
+	if _, err := ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); err != nil {
+		t.Fatalf("ExecInSandbox: %v", err)
+	}
+	backend.mu.Lock()
+	execReq := backend.lastExecReq
+	execCalls := backend.execCalls
+	backend.mu.Unlock()
+	if execCalls != 1 {
+		t.Fatalf("exec calls = %d, want 1", execCalls)
+	}
+	if !slices.Equal(execReq.ReferenceHosts, refs) {
+		t.Fatalf("exec ReferenceHosts = %v, want %v", execReq.ReferenceHosts, refs)
+	}
+	effDial, appliedDial, _, err := sandbox.EgressScopeWithReferenceHosts(dialReq.ScopeDomains, dialReq.ScopeCIDRs, dialReq.ReferenceHosts)
+	if err != nil || len(appliedDial) != 1 || appliedDial[0] != refHost {
+		t.Fatalf("dial effective scope: eff=%v applied=%v err=%v", effDial, appliedDial, err)
+	}
+	effExec, appliedExec, _, err := sandbox.EgressScopeWithReferenceHosts(execReq.ScopeDomains, execReq.ScopeCIDRs, execReq.ReferenceHosts)
+	if err != nil || len(appliedExec) != 1 || appliedExec[0] != refHost {
+		t.Fatalf("exec effective scope: eff=%v applied=%v err=%v", effExec, appliedExec, err)
+	}
+	if !slices.Equal(effDial, effExec) {
+		t.Fatalf("effective proxy scope differs: dial=%v exec=%v", effDial, effExec)
+	}
 }

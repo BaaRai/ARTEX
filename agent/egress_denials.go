@@ -17,6 +17,10 @@ type EgressDeniedHost struct {
 	Port     int    `json:"port,omitempty"`
 	LastDeny string // RFC 3339 time of the most recent refusal
 	Approved bool
+	// Reference marks a host opened by the operator's global reference_hosts
+	// list (exact host, task has egress of its own) rather than by task scope.
+	// It is not a target: look-ups only.
+	Reference bool
 	// Unresolved: the host is in scope but the proxy's DNS lookup found no
 	// address (decision resolve_failed), so there is nothing to connect to.
 	Unresolved bool
@@ -80,7 +84,8 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 	if len(hosts) == 0 {
 		return ""
 	}
-	var approved, pending, unresolved []EgressDeniedHost
+	var approved, reference, pending, unresolved []EgressDeniedHost
+	unresolvedReference := false
 	for _, h := range hosts {
 		// One host, one line: a host that is not a host name is not shown,
 		// and a time that is not one is not repeated.
@@ -93,14 +98,19 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 			h.LastDeny = "unknown"
 		}
 		if h.Unresolved {
+			if h.Reference {
+				unresolvedReference = true
+			}
 			unresolved = append(unresolved, h)
 		} else if h.Approved {
 			approved = append(approved, h)
+		} else if h.Reference {
+			reference = append(reference, h)
 		} else {
 			pending = append(pending, h)
 		}
 	}
-	ordered := append(append(approved, unresolved...), pending...)
+	ordered := append(append(append(approved, unresolved...), pending...), reference...)
 	if len(ordered) == 0 {
 		return ""
 	}
@@ -117,6 +127,8 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 			state = "no_dns_address"
 		case h.Approved:
 			state = "approved_now"
+		case h.Reference:
+			state = "reference_host"
 		}
 		dest := h.Host
 		if h.Port > 0 && h.Port <= 65535 {
@@ -136,8 +148,14 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 	if len(approved) > 0 {
 		b.WriteString("Hosts marked approved_now are inside the approved scope now: dispatch work that connects to them again before judging any goal on them, and never record them as unreachable or blocked on the strength of the earlier refusal. ")
 	}
+	if len(reference) > 0 {
+		b.WriteString("Hosts marked reference_host come from the operator's reference_hosts setting: reference host: look-ups only, not a target — they are reachable while this task has egress of its own, so use them for reference look-ups and do not treat them as targets or add them to task scope. ")
+	}
 	if len(unresolved) > 0 {
 		b.WriteString("Hosts marked no_dns_address are in scope, but the proxy's DNS lookup found no address for them (HTTP 502): the name has no public A/AAAA record right now, so do not retry them in a loop; record that fact and work on hosts that resolve. ")
+	}
+	if unresolvedReference {
+		b.WriteString("A no_dns_address host that also comes from the operator's reference_hosts setting keeps its look-up-only restriction: reference host: look-ups only, not a target; it has no DNS address to reach right now. ")
 	}
 	if len(pending) > 0 {
 		b.WriteString("Hosts marked not_approved stay refused until an operator approves them: do independent work meanwhile and do not conclude they are down. ")

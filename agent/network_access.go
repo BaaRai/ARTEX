@@ -56,7 +56,7 @@ func (t *ToolSet) networkAccess() actool.CoreTool {
 	}, "host", "reason")
 	schema["additionalProperties"] = false
 	desc := "Declare a hostname/IP for this task without DNS or a connection. Only operator approval grants access; the Docker proxy enforces actual destinations. " +
-		"in_scope: proceed without requesting again. approval_pending: the request is already recorded; wait for operator approval or do independent work, never poll or resubmit with this tool. " +
+		"in_scope: proceed without requesting again. reference_host: an operator reference host for look-ups only, not a target; proceed without requesting approval. approval_pending: the request is already recorded; wait for operator approval or do independent work, never poll or resubmit with this tool. " +
 		"denied: an operator block rule or runner hard deny applies; stop accessing this destination and do not request it again unless the operator explicitly changes the policy. Changing the reason, spelling, IP, alias, port, tool, or proxy is not permission to bypass a denial. " +
 		"A sandbox egress scope refusal is not a DNS/connectivity failure: declare the intended host once and follow its pending/denied decision. An origin HTTP 403 alone is not a policy signal. "
 	if SandboxRequired() {
@@ -120,7 +120,11 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if err != nil || taskID <= 0 || info.TaskID != strconv.FormatInt(taskID, 10) {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: current task policy is unavailable; do not diagnose or bypass the network"), nil
 	}
-	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	effectiveCIDRs := info.ScopeCIDRs
+	if SandboxDropsPrivateScopeCIDRs(ctx) {
+		effectiveCIDRs = sandbox.FilterPrivateScopeCIDRs(effectiveCIDRs)
+	}
+	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, effectiveCIDRs, nil)
 	if err != nil {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: invalid task scope"), nil
 	}
@@ -151,6 +155,13 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if policy.HostInScope(target.Host) {
 		result["status"] = "in_scope"
 		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
+		return jsonResult(result)
+	}
+	if _, applied, _, refErr := sandbox.EgressScopeWithReferenceHosts(info.ScopeDomains, effectiveCIDRs, info.ReferenceHosts); refErr != nil {
+		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: invalid reference hosts or task scope"), nil
+	} else if len(applied) > 0 && sandbox.ReferenceHostMatches(applied, target.Host) {
+		result["status"] = "reference_host"
+		result["next_action"] = "reference host: look-ups only, not a target; the operator's reference_hosts setting opens this host for tasks that have egress of their own. Use it for read-only look-ups; do not treat it as a target or add it to task scope. Runtime block rules and IP checks still apply"
 		return jsonResult(result)
 	}
 	if isSandboxProxy(taskID, target.Host) {

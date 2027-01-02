@@ -252,6 +252,24 @@ type EgressPolicy struct {
 	// destination before allow/scope matching (for example while runner
 	// infrastructure NeverCIDRs have not yet been discovered).
 	failClosedErr error
+
+	// referenceHosts marks a policy built with the operator reference_hosts
+	// list. Panel egress dials use it to propagate the same effective scope to
+	// the runner proxy without enabling reference hosts for target-only policies.
+	referenceHosts bool
+}
+
+// SetReferenceHostsEnabled marks whether this policy includes the operator's
+// reference_hosts list (panel egress dial provenance).
+func (p *EgressPolicy) SetReferenceHostsEnabled(enabled bool) {
+	if p != nil {
+		p.referenceHosts = enabled
+	}
+}
+
+// ReferenceHostsEnabled reports whether this policy was built with reference_hosts.
+func (p *EgressPolicy) ReferenceHostsEnabled() bool {
+	return p != nil && p.referenceHosts
 }
 
 // SetFailClosed puts the policy into fail-closed mode, refusing every

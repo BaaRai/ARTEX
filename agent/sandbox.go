@@ -101,8 +101,11 @@ type SandboxExecutor struct {
 	neverDiscovered bool
 	neverLastFailed bool
 	neverVersion    uint64
-	neverFetching   bool
-	neverWait       chan struct{}
+	// dropPrivateScopeCIDRs mirrors HealthResponse.DropPrivateScopeCIDRs for
+	// runners (Kubernetes without ClusterCIDRs) that filter private scope CIDRs.
+	dropPrivateScopeCIDRs bool
+	neverFetching         bool
+	neverWait             chan struct{}
 
 	egressDialMu    sync.Mutex
 	egressDialCache map[string]*egressDialCacheEntry
@@ -161,11 +164,30 @@ func SandboxTaskDialEnabled() bool {
 	return activeSandboxExecutor.Load().hasEgressDialRunner()
 }
 
+type referenceHostsDialKey struct{}
+
+// withReferenceHostsDial marks a panel egress dial as coming from a
+// reference-enabled policy (WebFetch and other panel tools that follow the
+// full task egress policy). Target-only policy dials do not carry this marker.
+func withReferenceHostsDial(ctx context.Context) context.Context {
+	return context.WithValue(ctx, referenceHostsDialKey{}, true)
+}
+
+func referenceHostsDialEnabled(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(referenceHostsDialKey{}).(bool)
+	return v
+}
+
 func egressDialPolicyFingerprint(req sandbox.EgressDialRequest) string {
 	domains := slices.Clone(req.ScopeDomains)
 	cidrs := slices.Clone(req.ScopeCIDRs)
+	refs := slices.Clone(req.ReferenceHosts)
 	sort.Strings(domains)
 	sort.Strings(cidrs)
+	sort.Strings(refs)
 	deny := slices.Clone(req.DenyRules)
 	sort.Slice(deny, func(i, j int) bool {
 		if deny[i].Kind != deny[j].Kind {
@@ -185,6 +207,7 @@ func egressDialPolicyFingerprint(req sandbox.EgressDialRequest) string {
 	}
 	writeList(domains)
 	writeList(cidrs)
+	writeList(refs)
 	b.WriteString(strconv.Itoa(len(deny)))
 	b.WriteByte(';')
 	for _, r := range deny {
@@ -234,6 +257,9 @@ func (ex *SandboxExecutor) resolveEgressDial(ctx context.Context, info SandboxRu
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
 		Capture:      sandboxCapture(ex),
+	}
+	if referenceHostsDialEnabled(ctx) {
+		req.ReferenceHosts = info.ReferenceHosts
 	}
 	fp := egressDialPolicyFingerprint(req)
 
@@ -416,7 +442,7 @@ func SandboxTaskDialPinned(ctx context.Context, toolName, network, addr, pinnedI
 	if !ex.hasEgressDialRunner() {
 		return nil, fmt.Errorf("%w: sandbox egress dial is not active", sandbox.ErrRunnerUnavailable)
 	}
-	info, err := CurrentSandboxRunInfo(ctx)
+	info, err := currentSandboxRunInfo(ctx, referenceHostsDialEnabled(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("sandbox %s blocked: %w", toolName, err)
 	}
@@ -607,6 +633,7 @@ func (ex *SandboxExecutor) fetchNeverPrefixes(hr sandboxHealthRunner, wait chan 
 		if discoveryOK {
 			ex.neverDiscovered = true
 			ex.neverLastFailed = false
+			ex.dropPrivateScopeCIDRs = h.DropPrivateScopeCIDRs
 			if len(parsed) > 0 {
 				ex.neverCached = parsed
 				ex.neverHasValue = true
@@ -623,6 +650,29 @@ func (ex *SandboxExecutor) fetchNeverPrefixes(hr sandboxHealthRunner, wait chan 
 	ex.neverWait = nil
 	completed = true
 	ex.neverMu.Unlock()
+}
+
+func (ex *SandboxExecutor) dropsPrivateScopeCIDRs(ctx context.Context) bool {
+	if ex == nil || ex.Mode != sandbox.ModeRequired {
+		return false
+	}
+	if _, ok := ex.Runner.(sandboxHealthRunner); !ok {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ex.refreshNeverPrefixes(ctx)
+	ex.neverMu.Lock()
+	defer ex.neverMu.Unlock()
+	return ex.dropPrivateScopeCIDRs
+}
+
+// SandboxDropsPrivateScopeCIDRs reports whether the active runner drops
+// private-range scope CIDRs before building task egress proxy policies
+// (Kubernetes when ARTEX_KUBE_CLUSTER_CIDRS is unset).
+func SandboxDropsPrivateScopeCIDRs(ctx context.Context) bool {
+	return activeSandboxExecutor.Load().dropsPrivateScopeCIDRs(ctx)
 }
 
 var activeSandboxExecutor atomic.Pointer[SandboxExecutor]
@@ -656,6 +706,15 @@ type SandboxRunInfo struct {
 	AuditLogPath string // optional explicit path for egress.jsonl (defaults to ARTEX_AUDIT_ROOT/<id>/egress.jsonl or <dataDir>/egress-audit/<id>/egress.jsonl)
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// ReferenceHosts are the operator's exact reference hosts from the global
+	// reference_hosts setting. They are kept apart from ScopeDomains and
+	// combined with it only when an egress policy is built or a host's status
+	// is reported (network_access, the planner's refused-host list).
+	ReferenceHosts []string
+	// RefreshReferenceHosts, when non-nil, refreshes ReferenceHosts on each
+	// sandbox execution or policy check so a setting change applies without a
+	// restart. An error clears the run's grants (fail closed).
+	RefreshReferenceHosts func(context.Context) ([]string, error)
 	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
 	// sandbox execution or policy check so operator scope approvals and
 	// revocations apply immediately inside an already-running intent or round.
@@ -705,6 +764,13 @@ func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Contex
 
 // CurrentSandboxRunInfo never falls back to a stale grant after a refresh error.
 func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
+	return currentSandboxRunInfo(ctx, true)
+}
+
+// currentSandboxRunInfo refreshes scope and block rules; reference hosts are
+// refreshed only for reference-enabled policies. Target-only policies skip the
+// reference_hosts refresh so a setting-read failure cannot disable them.
+func currentSandboxRunInfo(ctx context.Context, includeReferences bool) (SandboxRunInfo, error) {
 	info, ok := SandboxRunInfoFromContext(ctx)
 	if !ok {
 		return info, errors.New("missing task sandbox context")
@@ -726,6 +792,13 @@ func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read block rules: %w", err)
 		}
 		info.DenyRules = deny
+	}
+	if includeReferences && info.RefreshReferenceHosts != nil {
+		refs, err := info.RefreshReferenceHosts(ctx)
+		if err != nil {
+			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read reference hosts: %w", err)
+		}
+		info.ReferenceHosts = refs
 	}
 	return info, nil
 }
@@ -810,6 +883,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		Env:                 sandbox.FilterPanelEnv(env),
 		ScopeDomains:        info.ScopeDomains,
 		ScopeCIDRs:          info.ScopeCIDRs,
+		ReferenceHosts:      info.ReferenceHosts,
 		DenyRules:           info.DenyRules,
 		Tunnels:             meta.tunnels,
 		Capture:             capCfg,
@@ -1359,27 +1433,58 @@ func (c *auditedPanelConn) CloseWrite() error {
 
 // SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one
 // WebFetch enforces in ARTEX_SANDBOX=required mode: the scope domains and CIDRs
-// of the run, or, when they do not parse or the run carries none, a policy that
-// allows nothing. When a health-capable runner is attached in required mode,
-// checks fail closed until runner NeverCIDRs discovery succeeds at least once.
+// of the run plus the operator's exact reference hosts (only when this task has
+// egress of its own), or, when they do not parse or the run carries none, a
+// policy that allows nothing. When a health-capable runner is attached in
+// required mode, checks fail closed until runner NeverCIDRs discovery succeeds
+// at least once.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
+	return sandboxEgressPolicy(ctx, true)
+}
+
+// SandboxTargetEgressPolicy is SandboxEgressPolicy without reference_hosts.
+// Panel code that acts on targets by itself (asset enrichment, target
+// fingerprint and target-health probes) must leave reference hosts out: they
+// are look-up sources, not targets.
+func SandboxTargetEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
+	return sandboxEgressPolicy(ctx, false)
+}
+
+func sandboxEgressPolicy(ctx context.Context, includeReferences bool) *sandbox.EgressPolicy {
 	info, _ := SandboxRunInfoFromContext(ctx)
 	logger := panelAuditLoggerFor(info)
-	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, logger)
-	if err != nil {
+	effectiveScope := func(fresh SandboxRunInfo, callCtx context.Context) (domains, cidrs []string, err error) {
+		cidrs = fresh.ScopeCIDRs
+		if SandboxDropsPrivateScopeCIDRs(callCtx) {
+			cidrs = sandbox.FilterPrivateScopeCIDRs(cidrs)
+		}
+		if !includeReferences {
+			return fresh.ScopeDomains, cidrs, nil
+		}
+		domains, _, _, err = sandbox.EgressScopeWithReferenceHosts(fresh.ScopeDomains, cidrs, fresh.ReferenceHosts)
+		return domains, cidrs, err
+	}
+	domains, cidrs, refErr := effectiveScope(info, ctx)
+	var pol *sandbox.EgressPolicy
+	if refErr != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, logger)
-	} else if err := pol.SetDeny(info.DenyRules); err != nil {
+	} else if built, err := sandbox.NewEgressPolicy(info.TaskID, domains, cidrs, logger); err != nil {
+		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, logger)
+	} else if err := built.SetDeny(info.DenyRules); err != nil {
 		// A block rule that cannot be parsed must not widen egress: an empty
 		// policy allows nothing. Reload stays wired, so a corrected scope or
 		// rule set is picked up without a new run.
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, logger)
+	} else {
+		pol = built
 	}
+	pol.SetReferenceHostsEnabled(includeReferences)
 	never, ready := sandboxNeverPrefixes(ctx, info)
 	pol.Never = never
 	if !ready {
 		pol.SetFailClosed(sandboxNeverUndiscoveredReason)
 	}
-	dynamicScope := info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil
+	dynamicScope := info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil || info.RefreshReferenceHosts != nil
 	ex := activeSandboxExecutor.Load()
 	if dynamicScope || ex.hasHealthRunner() {
 		pol.Reload = func(reloadCtx context.Context) (*sandbox.EgressPolicy, error) {
@@ -1389,13 +1494,22 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 			fresh := info
 			if dynamicScope {
 				var err error
-				fresh, err = CurrentSandboxRunInfo(context.WithValue(reloadCtx, sandboxCtxKey{}, info))
+				fresh, err = currentSandboxRunInfo(context.WithValue(reloadCtx, sandboxCtxKey{}, info), includeReferences)
 				if err != nil {
 					return nil, err
 				}
 			}
 			freshLogger := panelAuditLoggerFor(fresh)
-			current, err := sandbox.NewEgressPolicy(fresh.TaskID, fresh.ScopeDomains, fresh.ScopeCIDRs, freshLogger)
+			freshDomains, freshCIDRs, refErr := effectiveScope(fresh, reloadCtx)
+			if refErr != nil {
+				if dynamicScope {
+					return nil, refErr
+				}
+				current, _ := sandbox.NewEgressPolicy(fresh.TaskID, nil, nil, freshLogger)
+				current.SetReferenceHostsEnabled(includeReferences)
+				return current, nil
+			}
+			current, err := sandbox.NewEgressPolicy(fresh.TaskID, freshDomains, freshCIDRs, freshLogger)
 			if err != nil {
 				if dynamicScope {
 					return nil, err
@@ -1409,6 +1523,7 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 				}
 				current, _ = sandbox.NewEgressPolicy(fresh.TaskID, nil, nil, freshLogger)
 			}
+			current.SetReferenceHostsEnabled(includeReferences)
 			never, ready := sandboxNeverPrefixes(reloadCtx, fresh)
 			current.Never = never
 			if !ready {
@@ -1738,6 +1853,9 @@ func sandboxScopeDialContextDynamicScoped(label string, policyFn func(context.Co
 		}
 		if policy == nil {
 			return nil, fmt.Errorf("sandbox %s blocked: missing task egress policy", label)
+		}
+		if policy.ReferenceHostsEnabled() {
+			ctx = withReferenceHostsDial(ctx)
 		}
 		if hop != "" && addr == hop {
 			// The recording proxy itself, not a target: the proxy connects to

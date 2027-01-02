@@ -108,14 +108,19 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 		capReq.token = req.Capture.Token
 		capReq.caPEM = req.Capture.CACertPEM
 	}
+	effectiveDomains, _, _, refErr := EgressScopeWithReferenceHosts(req.ScopeDomains, req.ScopeCIDRs, req.ReferenceHosts)
+	if refErr != nil {
+		return out, fmt.Errorf("%w: reference_hosts: %v", ErrBadRequest, refErr)
+	}
 	var admitted taskAdmission
-	tc, err = b.ensureTaskStateCaptureAdmitted(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capReq, req.WorkerMemoryProfile, &admitted)
+	tc, err = b.ensureTaskStateCaptureAdmitted(ctx, tc, effectiveDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capReq, req.WorkerMemoryProfile, &admitted)
 	if err != nil {
 		return out, err
 	}
-	// The rules are the proxy's; the bridge in the MCP container has no use
-	// for them.
+	// The rules and reference hosts are the proxy's; the bridge in the MCP
+	// container has no use for them.
 	req.DenyRules = nil
+	req.ReferenceHosts = nil
 	if err := tc.lockSetup(ctx); err != nil {
 		return out, err
 	}

@@ -1250,16 +1250,17 @@ func (b *KubernetesBackend) scopeForCluster(cidrs []string) []string {
 	if len(b.cfg.ClusterCIDRs) > 0 {
 		return cidrs
 	}
-	out := cidrs[:0:0]
-	for _, c := range cidrs {
-		if ps := scopePrefixes([]string{c}); len(ps) == 1 && !slices.ContainsFunc(defaultDeniedPrefixes, ps[0].Overlaps) {
-			out = append(out, c)
-		}
-	}
+	out := FilterPrivateScopeCIDRs(cidrs)
 	if n := len(cidrs) - len(out); n > 0 {
-		log.Printf("[runner] dropped %d scope CIDRs overlapping private ranges (set ARTEX_KUBE_CLUSTER_CIDRS to allow them)", n)
+		log.Printf("[runner] dropped %d scope CIDRs overlapping private ranges (set ARTEX_KUBE_CLUSTER_CIDRs to allow them)", n)
 	}
 	return out
+}
+
+// DropsPrivateScopeCIDRs reports whether this backend filters private-range
+// scope CIDRs before building the egress proxy policy (ClusterCIDRs unset).
+func (b *KubernetesBackend) DropsPrivateScopeCIDRs() bool {
+	return len(b.cfg.ClusterCIDRs) == 0
 }
 
 // applyPolicy creates a NetworkPolicy or replaces an existing one carrying the
@@ -1626,6 +1627,10 @@ func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string,
 		return EgressDialResponse{}, fmt.Errorf("%w: kubernetes backend requires ARTEX_KUBE_CAPTURE_LABELS (panel pod labels) for panel egress dial", ErrBadRequest)
 	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
+	effectiveDomains, _, _, err := EgressScopeWithReferenceHosts(req.ScopeDomains, req.ScopeCIDRs, req.ReferenceHosts)
+	if err != nil {
+		return EgressDialResponse{}, fmt.Errorf("%w: reference_hosts: %v", ErrBadRequest, err)
+	}
 	capture := req.Capture != nil
 	var state *captureRequest
 	if capture {
@@ -1657,7 +1662,7 @@ func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string,
 	if captureOn {
 		captureToken = state.token
 	}
-	rawScope := scopeFingerprint(req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
+	rawScope := scopeFingerprint(effectiveDomains, req.ScopeCIDRs, req.DenyRules)
 	if captureOn {
 		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
 	}
@@ -1698,7 +1703,7 @@ func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string,
 		kt.workerMemory = kubeWorkerMemory{}
 	}
 	kt.proxyVerified = false
-	if err := b.setupTask(ctx, kt, sh, keepProxy, keepWorker, false, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules); err != nil {
+	if err := b.setupTask(ctx, kt, sh, keepProxy, keepWorker, false, effectiveDomains, req.ScopeCIDRs, req.DenyRules); err != nil {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
 		if _, cerr := b.cleanupTask(cctx, kt.hash, kt.pendingPod); cerr != nil {
@@ -2007,6 +2012,10 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		return ExecResponse{}, fmt.Errorf("%w: heavy worker memory profile is disabled", ErrBadRequest)
 	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
+	effectiveDomains, _, _, err := EgressScopeWithReferenceHosts(req.ScopeDomains, req.ScopeCIDRs, req.ReferenceHosts)
+	if err != nil {
+		return ExecResponse{}, fmt.Errorf("%w: reference_hosts: %v", ErrBadRequest, err)
+	}
 	capture := req.Capture != nil
 	chained := capture && b.cfg.CaptureUpstream != ""
 	state := &captureRequest{on: capture}
@@ -2014,7 +2023,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		state.token, state.caPEM = req.Capture.Token, req.Capture.CACertPEM
 	}
 	start := time.Now()
-	kt, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, req.WorkerMemoryProfile)
+	kt, err := b.ensureTaskCapture(ctx, taskID, effectiveDomains, req.ScopeCIDRs, req.DenyRules, state, req.WorkerMemoryProfile)
 	if err != nil {
 		if errors.Is(err, ErrWorkerPolicy) {
 			// The wrapper refused to start the command because the node cannot

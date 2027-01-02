@@ -456,6 +456,23 @@ func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, strin
 // FingerprintTarget fetches goalURL (GET/HEAD only, respecting task scope),
 // probes /login, /signup, /app, /docs, checks for JSON-vs-console and canonical
 // vhost mismatches, and records a target_fingerprint fact on t.Store.
+// targetFingerprintRunInfoRead is taskSandboxRunInfoReadContext as a variable
+// so tests can exercise scope/deny fail-closed and reference-error scoping
+// without PostgreSQL.
+var targetFingerprintRunInfoRead = taskSandboxRunInfoReadContext
+
+// targetFingerprintSandboxRunInfo reads the task policy for the target-only
+// fingerprint path. Scope, block-rule, company/allow-rule and database errors
+// still fail closed; only a reference_hosts read/parse error is ignored,
+// because the target policy excludes reference_hosts.
+func (s *Server) targetFingerprintSandboxRunInfo(ctx context.Context, taskID string) (agent.SandboxRunInfo, error) {
+	info, scopeErr, _ := targetFingerprintRunInfoRead(ctx, s.m.pg, s.m.dir, taskID)
+	if scopeErr != nil {
+		return agent.SandboxRunInfo{}, scopeErr
+	}
+	return info, nil
+}
+
 func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string) (*TargetFingerprint, int64, error) {
 	if s == nil || t == nil || t.Store == nil {
 		return nil, 0, nil
@@ -494,14 +511,14 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	if agent.SandboxRequired() {
 		if _, ok := agent.SandboxRunInfoFromContext(reqCtx); !ok {
 			if s.m != nil && s.m.pg != nil {
-				info, infoErr := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, t.ID)
+				info, infoErr := s.targetFingerprintSandboxRunInfo(reqCtx, t.ID)
 				if infoErr != nil {
 					return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: %w", infoErr)
 				}
 				reqCtx = agent.WithSandboxRunInfo(reqCtx, info)
 			}
 		}
-		sandboxPolicy = agent.SandboxEgressPolicy(reqCtx)
+		sandboxPolicy = agent.SandboxTargetEgressPolicy(reqCtx)
 		if sandboxPolicy == nil {
 			return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: missing task egress policy")
 		}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 )
@@ -31,16 +32,23 @@ const (
 const taskEgressScopeErrorLabel = "The task scope could not be read; see the server log."
 
 type taskEgressResponse struct {
-	SandboxMode      string                   `json:"sandbox_mode"`
-	Domains          []string                 `json:"domains"`
-	CIDRs            []string                 `json:"cidrs"`
-	AllowRuleCount   int                      `json:"allow_rule_count"`
-	ScopeError       string                   `json:"scope_error"`
-	AuditWritten     bool                     `json:"audit_written"`
-	AuditSize        int64                    `json:"audit_size"`
-	AuditMTime       string                   `json:"audit_mtime"`
-	Entries          []sandbox.EgressLogEntry `json:"entries"`
-	EntriesTruncated bool                     `json:"entries_truncated"`
+	SandboxMode string   `json:"sandbox_mode"`
+	Domains     []string `json:"domains"`
+	CIDRs       []string `json:"cidrs"`
+	// ReferenceHosts lists the operator reference hosts actually applied to this
+	// task (exact hosts from the reference_hosts setting), kept separate from the
+	// task's own Domains/CIDRs. ReferenceHostsNote explains why configured
+	// reference hosts were left out (no task egress of its own, or the combined
+	// scope would exceed MaxScopeEntries/MaxScopeBytes).
+	ReferenceHosts     []string                 `json:"reference_hosts"`
+	ReferenceHostsNote string                   `json:"reference_hosts_note,omitempty"`
+	AllowRuleCount     int                      `json:"allow_rule_count"`
+	ScopeError         string                   `json:"scope_error"`
+	AuditWritten       bool                     `json:"audit_written"`
+	AuditSize          int64                    `json:"audit_size"`
+	AuditMTime         string                   `json:"audit_mtime"`
+	Entries            []sandbox.EgressLogEntry `json:"entries"`
+	EntriesTruncated   bool                     `json:"entries_truncated"`
 }
 
 // GET /api/tasks/{id}/egress exposes why a task's sandbox traffic was blocked:
@@ -59,10 +67,11 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := taskEgressResponse{
-		SandboxMode: s.sandboxMode,
-		Domains:     []string{},
-		CIDRs:       []string{},
-		Entries:     []sandbox.EgressLogEntry{},
+		SandboxMode:    s.sandboxMode,
+		Domains:        []string{},
+		CIDRs:          []string{},
+		ReferenceHosts: []string{},
+		Entries:        []sandbox.EgressLogEntry{},
 	}
 	pg := s.m.PG()
 	info, scopeErr := taskSandboxRunInfoChecked(pg, s.m.dir, id)
@@ -77,9 +86,30 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 	if len(info.ScopeCIDRs) > 0 {
 		resp.CIDRs = info.ScopeCIDRs
 	}
+	if scopeErr == nil {
+		resp.ReferenceHosts, resp.ReferenceHostsNote = referenceHostsEgressView(info.ScopeDomains, info.ScopeCIDRs, info.ReferenceHosts, info.DenyRules, agent.SandboxDropsPrivateScopeCIDRs(r.Context()))
+	}
 	resp.AllowRuleCount = countTaskAllowRules(pg, tid)
 	resp.AuditWritten, resp.AuditSize, resp.AuditMTime, resp.Entries, resp.EntriesTruncated = tailEgressLog(s.m.dir, strconv.FormatInt(tid, 10))
 	writeJSON(w, 200, resp)
+}
+
+// referenceHostsEgressView returns the operator reference hosts actually applied
+// to a task and the note explaining any configured hosts left out (no task
+// egress of its own, overflow of the egress scope limits, or an invalid list).
+func referenceHostsEgressView(domains, cidrs, refs []string, denyRules []sandbox.DenyRule, dropPrivateCIDRs bool) (applied []string, note string) {
+	if dropPrivateCIDRs {
+		cidrs = sandbox.FilterPrivateScopeCIDRs(cidrs)
+	}
+	_, got, note, err := sandbox.EgressScopeWithReferenceHosts(domains, cidrs, refs)
+	if err != nil {
+		return []string{}, "reference hosts could not be applied: invalid task scope or reference_hosts setting"
+	}
+	got = sandbox.UnblockedReferenceHosts(got, denyRules)
+	if got == nil {
+		got = []string{}
+	}
+	return got, note
 }
 
 // countTaskAllowRules reports the task's enabled allow rules that actually grant

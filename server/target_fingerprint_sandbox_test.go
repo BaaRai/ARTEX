@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -155,5 +156,39 @@ func TestFingerprintTargetSandboxFailsClosedWithoutPolicy(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("target was reached %d times despite missing sandbox policy", hits.Load())
+	}
+}
+
+func TestTargetFingerprintSandboxRunInfoScopesReferenceReadErrors(t *testing.T) {
+	setTestSandboxRequired(t)
+	old := targetFingerprintRunInfoRead
+	t.Cleanup(func() { targetFingerprintRunInfoRead = old })
+
+	targetFingerprintRunInfoRead = func(context.Context, *db.DB, string, string) (agent.SandboxRunInfo, error, error) {
+		return agent.SandboxRunInfo{
+			TaskID:       "7",
+			ScopeDomains: []string{"target.example"},
+		}, nil, errors.New("reference_hosts unreadable")
+	}
+	s := &Server{m: &Manager{}}
+	info, err := s.targetFingerprintSandboxRunInfo(t.Context(), "7")
+	if err != nil {
+		t.Fatalf("reference_hosts read error disabled target fingerprint: %v", err)
+	}
+	ctx := agent.WithSandboxRunInfo(t.Context(), info)
+	pol := agent.SandboxTargetEgressPolicy(ctx)
+	if !pol.AllowsDomain("target.example") {
+		t.Fatal("target fingerprint policy lost valid scope after reference_hosts read error")
+	}
+	if pol.AllowsDomain("github.com") {
+		t.Fatal("target fingerprint policy allowed reference host")
+	}
+
+	// Scope/rule read errors still fail closed.
+	targetFingerprintRunInfoRead = func(context.Context, *db.DB, string, string) (agent.SandboxRunInfo, error, error) {
+		return agent.SandboxRunInfo{TaskID: "7", ScopeDomains: []string{"target.example"}}, errors.New("scope read failed"), nil
+	}
+	if _, err := s.targetFingerprintSandboxRunInfo(t.Context(), "7"); err == nil || !strings.Contains(err.Error(), "scope read failed") {
+		t.Fatalf("scope error = %v, want fail-closed scope error", err)
 	}
 }

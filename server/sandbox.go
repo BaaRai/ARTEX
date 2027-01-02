@@ -192,9 +192,9 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
-		if err != nil {
-			return nil, nil, err
+		fresh, scopeErr, _ := taskSandboxRunInfoReadContext(ctx, pg, dataDir, taskID)
+		if scopeErr != nil {
+			return nil, nil, scopeErr
 		}
 		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
 	}
@@ -209,11 +209,21 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
-		if err != nil {
-			return nil, err
+		fresh, scopeErr, _ := taskSandboxRunInfoReadContext(ctx, pg, dataDir, taskID)
+		if scopeErr != nil {
+			return nil, scopeErr
 		}
 		return fresh.DenyRules, nil
+	}
+	info.RefreshReferenceHosts = func(ctx context.Context) ([]string, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fresh, scopeErr, refErr := taskSandboxRunInfoReadContext(ctx, pg, dataDir, taskID)
+		if scopeErr != nil || refErr != nil {
+			return nil, errors.Join(scopeErr, refErr)
+		}
+		return fresh.ReferenceHosts, nil
 	}
 	info.NetworkAccessRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
 		if pg == nil {
@@ -250,6 +260,22 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 }
 
 func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+	info, scopeErr, refErr := taskSandboxRunInfoReadContext(ctx, pg, dataDir, taskID)
+	if scopeErr != nil || refErr != nil {
+		// The initial caller and full-policy callers fail closed on every read
+		// or validation error, including the reference_hosts setting.
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		info.ReferenceHosts = nil
+		return info, errors.Join(scopeErr, refErr)
+	}
+	return info, nil
+}
+
+// taskSandboxRunInfoReadContext reads task scope, block rules and reference
+// hosts separately so scope/deny refreshes can ignore a reference_hosts read
+// failure while reference-enabled policy refreshes still fail closed.
+func taskSandboxRunInfoReadContext(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error, error) {
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
@@ -258,14 +284,14 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return info, err
+		return info, err, nil
 	}
 	if pg == nil {
-		return info, errors.New("no database")
+		return info, errors.New("no database"), nil
 	}
 	tid, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || tid <= 0 {
-		return info, fmt.Errorf("invalid task id %q", taskID)
+		return info, fmt.Errorf("invalid task id %q", taskID), nil
 	}
 	var errs []error
 	seenDom := map[string]bool{}
@@ -383,7 +409,7 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		errs = append(errs, err)
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
-		return info, errors.Join(errs...)
+		return info, errors.Join(errs...), nil
 	}
 	// Company grants are frozen at operator-approval time in task_scope_egress.
 	// Reading live company_scope/assets here let the planner's add_company_scope
@@ -395,7 +421,7 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 			if ctx.Err() != nil {
 				info.ScopeDomains = nil
 				info.ScopeCIDRs = nil
-				return info, errors.Join(errs...)
+				return info, errors.Join(errs...), nil
 			}
 			continue
 		}
@@ -434,7 +460,7 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		errs = append(errs, err)
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
-		return info, errors.Join(errs...)
+		return info, errors.Join(errs...), nil
 	}
 	// Global asset rules are blocks by definition. Task-level block rules must
 	// reach the same egress policy as the target gate; otherwise worker sockets
@@ -447,11 +473,23 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
 		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
 	}
+	// The operator's global reference hosts are kept apart from ScopeDomains:
+	// they are combined with the task scope only when an egress policy is built
+	// and only for tasks that have egress of their own. Keep a reference_hosts
+	// read/parse error separate from scope/deny errors so target-only policies
+	// can still use valid task scope while reference-enabled policies fail closed.
+	var refErr error
+	if refs, err := loadReferenceHosts(ctx, pg); err != nil {
+		refErr = fmt.Errorf("reference_hosts: %w", err)
+	} else {
+		info.ReferenceHosts = refs
+	}
 	if len(errs) != 0 {
-		// The initial caller can use this value without consulting the error.
-		// Never expose partial grants if reading or validating the policy failed.
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
+	}
+	if refErr != nil {
+		info.ReferenceHosts = nil
 	}
 	if ignoredDenyKinds > 0 {
 		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)
@@ -462,7 +500,7 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 		}
 		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
 	})
-	return info, errors.Join(errs...)
+	return info, errors.Join(errs...), refErr
 }
 
 // emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task

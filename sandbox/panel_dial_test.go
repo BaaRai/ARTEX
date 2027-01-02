@@ -568,10 +568,11 @@ func TestRunnerEgressDialEndpointAndClient(t *testing.T) {
 	client := NewClient(srv.URL, runnerTok)
 	ca, _ := testCert(t, true)
 	got, err := client.EnsureEgressDial(context.Background(), "task-1", EgressDialRequest{
-		ScopeDomains: []string{"app.example.test"},
-		ScopeCIDRs:   []string{"198.51.100.0/24"},
-		DenyRules:    []DenyRule{{Kind: "exact_domain", Pattern: "admin.app.example.test"}},
-		Capture:      &ExecCapture{CACertPEM: ca, Token: "cap-tok-1"},
+		ScopeDomains:   []string{"app.example.test"},
+		ScopeCIDRs:     []string{"198.51.100.0/24"},
+		ReferenceHosts: []string{"GitHub.com."},
+		DenyRules:      []DenyRule{{Kind: "exact_domain", Pattern: "admin.app.example.test"}},
+		Capture:        &ExecCapture{CACertPEM: ca, Token: "cap-tok-1"},
 	})
 	if err != nil {
 		t.Fatalf("EnsureEgressDial: %v", err)
@@ -580,16 +581,21 @@ func TestRunnerEgressDialEndpointAndClient(t *testing.T) {
 		t.Fatalf("got = %+v, want addr=172.31.7.10:3130 token=%s", got, panelTok)
 	}
 	fb.mu.Lock()
-	if len(fb.calls) != 1 || fb.calls[0].taskID != "task-1" || !slices.Equal(fb.calls[0].req.ScopeDomains, []string{"app.example.test"}) || len(fb.calls[0].req.DenyRules) != 1 {
+	if len(fb.calls) != 1 || fb.calls[0].taskID != "task-1" || !slices.Equal(fb.calls[0].req.ScopeDomains, []string{"app.example.test"}) || len(fb.calls[0].req.DenyRules) != 1 || !slices.Equal(fb.calls[0].req.ReferenceHosts, []string{"github.com"}) {
 		t.Fatalf("recorded backend calls = %+v", fb.calls)
 	}
 	fb.mu.Unlock()
 
-	// 4. Invalid deny rule rejected with 400 before hitting backend.
+	// 4. Invalid deny rule or reference host rejected with 400 before hitting backend.
 	if _, err := client.EnsureEgressDial(context.Background(), "task-1", EgressDialRequest{
 		DenyRules: []DenyRule{{Kind: "bogus", Pattern: "x"}},
 	}); err == nil {
 		t.Fatal("invalid deny rule succeeded, want error")
+	}
+	if _, err := client.EnsureEgressDial(context.Background(), "task-1", EgressDialRequest{
+		ReferenceHosts: []string{"localhost"},
+	}); err == nil {
+		t.Fatal("invalid reference host succeeded, want error")
 	}
 }
 
@@ -672,7 +678,8 @@ func TestDockerBackendEnsureEgressDial(t *testing.T) {
 	// 1. EnsureEgressDial creates ONLY the proxy (no worker), attaches capture-net,
 	// sets ARTEX_PANEL_DIAL_PORT + ARTEX_PANEL_DIAL_TOKEN, and puts capture-net on NeverCIDRs.
 	resp1, err := b.EnsureEgressDial(ctx, "t1", EgressDialRequest{
-		ScopeDomains: []string{"app.example.test"},
+		ScopeDomains:   []string{"app.example.test"},
+		ReferenceHosts: []string{"github.com"},
 	})
 	if err != nil {
 		t.Fatalf("EnsureEgressDial #1: %v", err)
@@ -693,6 +700,9 @@ func TestDockerBackendEnsureEgressDial(t *testing.T) {
 	if envValue(proxies[0], EnvPanelDialPort) != "3130" || envValue(proxies[0], EnvPanelDialToken) != resp1.Token {
 		t.Fatalf("proxy env missing panel dial port/token: %v", proxies[0])
 	}
+	if got := envValue(proxies[0], "ARTEX_SCOPE_DOMAINS"); !strings.Contains(got, "=github.com") {
+		t.Fatalf("proxy ARTEX_SCOPE_DOMAINS = %q, want reference host exact entry", got)
+	}
 	if never := envValue(proxies[0], "ARTEX_NEVER_CIDRS"); !strings.Contains(never, "172.31.7.0/24") {
 		t.Fatalf("ARTEX_NEVER_CIDRS = %q, want capture-net 172.31.7.0/24", never)
 	}
@@ -702,7 +712,8 @@ func TestDockerBackendEnsureEgressDial(t *testing.T) {
 
 	// 2. Unchanged policy reuses proxy and token.
 	resp2, err := b.EnsureEgressDial(ctx, "t1", EgressDialRequest{
-		ScopeDomains: []string{"app.example.test"},
+		ScopeDomains:   []string{"app.example.test"},
+		ReferenceHosts: []string{"github.com"},
 	})
 	if err != nil {
 		t.Fatalf("EnsureEgressDial #2: %v", err)
@@ -717,8 +728,9 @@ func TestDockerBackendEnsureEgressDial(t *testing.T) {
 
 	// 3. Updated DenyRules recreates proxy with a fresh token (zero split-brain).
 	resp3, err := b.EnsureEgressDial(ctx, "t1", EgressDialRequest{
-		ScopeDomains: []string{"app.example.test"},
-		DenyRules:    []DenyRule{{Kind: "exact_domain", Pattern: "admin.app.example.test"}},
+		ScopeDomains:   []string{"app.example.test"},
+		ReferenceHosts: []string{"github.com"},
+		DenyRules:      []DenyRule{{Kind: "exact_domain", Pattern: "admin.app.example.test"}},
 	})
 	if err != nil {
 		t.Fatalf("EnsureEgressDial #3: %v", err)
@@ -793,8 +805,9 @@ func TestKubernetesBackendEnsureEgressDial(t *testing.T) {
 
 	// 1. EnsureEgressDial creates proxy pod + Service + NetworkPolicy, NO worker pod.
 	resp1, err := b.EnsureEgressDial(ctx, "task-pd", EgressDialRequest{
-		ScopeDomains: []string{"app.example.test"},
-		ScopeCIDRs:   []string{"198.51.100.0/24"},
+		ScopeDomains:   []string{"app.example.test"},
+		ScopeCIDRs:     []string{"198.51.100.0/24"},
+		ReferenceHosts: []string{"github.com"},
 	})
 	if err != nil {
 		t.Fatalf("EnsureEgressDial #1: %v", err)
@@ -812,6 +825,9 @@ func TestKubernetesBackendEnsureEgressDial(t *testing.T) {
 	proxyEnv := kubePodEnvMap(proxyPod)
 	if proxyEnv[EnvPanelDialPort] != "3130" || proxyEnv[EnvPanelDialToken] != resp1.Token {
 		t.Fatalf("proxy pod env missing panel dial vars: %v", proxyEnv)
+	}
+	if got := proxyEnv["ARTEX_SCOPE_DOMAINS"]; !strings.Contains(got, "=github.com") {
+		t.Fatalf("proxy pod ARTEX_SCOPE_DOMAINS = %q, want reference host exact entry", got)
 	}
 	if ports := kubePodPorts(proxyPod); !slices.Contains(ports, DefaultPanelDialPort) {
 		t.Fatalf("proxy pod ports = %v, want %d", ports, DefaultPanelDialPort)
@@ -845,6 +861,7 @@ func TestKubernetesBackendEnsureEgressDial(t *testing.T) {
 	req := execReq("id")
 	req.ScopeDomains = []string{"app.example.test"}
 	req.ScopeCIDRs = []string{"198.51.100.0/24"}
+	req.ReferenceHosts = []string{"github.com"}
 	if _, err := b.Exec(ctx, "task-pd", req); err != nil {
 		t.Fatalf("Exec after EnsureEgressDial: %v", err)
 	}
@@ -859,9 +876,10 @@ func TestKubernetesBackendEnsureEgressDial(t *testing.T) {
 	// 3. Updating DenyRules via EnsureEgressDial recreates the proxy pod with a fresh token.
 	oldProxyName := kt.proxyPod
 	resp2, err := b.EnsureEgressDial(ctx, "task-pd", EgressDialRequest{
-		ScopeDomains: []string{"app.example.test"},
-		ScopeCIDRs:   []string{"198.51.100.0/24"},
-		DenyRules:    []DenyRule{{Kind: "exact_domain", Pattern: "admin.app.example.test"}},
+		ScopeDomains:   []string{"app.example.test"},
+		ScopeCIDRs:     []string{"198.51.100.0/24"},
+		ReferenceHosts: []string{"github.com"},
+		DenyRules:      []DenyRule{{Kind: "exact_domain", Pattern: "admin.app.example.test"}},
 	})
 	if err != nil {
 		t.Fatalf("EnsureEgressDial #2: %v", err)
