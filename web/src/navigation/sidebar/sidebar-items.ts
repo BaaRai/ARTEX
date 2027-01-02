@@ -70,6 +70,7 @@ export const sidebarItems: NavGroup[] = [
     id: 1,
     label: t("Overview"),
     items: [
+      { id: "simple", title: "Simple mode", url: "/simple", icon: Sparkles },
       { id: "dashboard", title: t("Dashboard"), url: "/dashboard", icon: LayoutDashboard },
       { id: "chat", title: t("Chat"), url: "/chat", icon: MessageSquare },
     ],
