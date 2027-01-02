@@ -106,7 +106,7 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
 	if hasAmbiguousToolInput(ev.ToolName, ev.Input) {
-		return g.block(ev.ToolName, systemBlockMessage("tool input contains duplicate or case-colliding JSON keys"), cmd)
+		return g.block(ev.ToolName, systemBlockMessage("tool input contains duplicate or case-colliding JSON keys"), cmd, causePlatformBlock)
 	}
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
@@ -121,14 +121,14 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 			err = intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", "")
 		}
 		if err != nil {
-			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
+			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd, causePlatformBlock)
 		}
 	}
 	if res.Decision != "block" && !decided {
 		// Last: the advisor only ever sees a call that would run.
 		if advise, ok := ctx.Value(advisorKey{}).(Advisor); ok {
 			if msg, hold := advise(ctx, ev.ToolName, ev.Input); hold {
-				res = g.block(ev.ToolName, msg, cmd)
+				res = g.block(ev.ToolName, msg, cmd, causePlatformBlock)
 			}
 		}
 	}
@@ -301,7 +301,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		if dec, matchedTool, matchedInput, ok := g.interceptor.MatchBuiltinCall(ev.ToolName, ev.Input); ok {
 			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
 			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, matchedTool, matchedInput, "denied")
-			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, causeForDecision(dec))
 		}
 	}
 	scope, gated := g.gateScope(ctx)
@@ -360,13 +360,16 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if dec.Action == "deny" {
 		// Note: a deny hit does not block for approval; it directly logs a denied entry (visible on the history / task interception pages).
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, d.tool, d.input, "denied")
-		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+		// The decision origin is explicit: a judge deny is platform control,
+		// not an operator rule, so it carries the platform code.
+		cause := causeForDecision(dec)
+		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd, cause)
 	}
 	var unpinned []intercept.TargetRequest
 	if gated {
 		var res intercept.TargetResult
 		if unpinned, res = g.gate.CheckTargets(ctx, scope, ev.ToolName, ev.Input); res.Code != "" {
-			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
+			return g.block(ev.ToolName, TargetBlockMessage(res), cmd, "")
 		}
 	}
 	*decided = dec.Action != "" || len(unpinned) > 0
@@ -380,14 +383,14 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		// immediately without creating a pending record — avoids orphaned DB entries
 		// and makes execOne complete fast, reducing the race against drainSynthetic.
 		if ctx.Err() != nil {
-			return g.block(ev.ToolName, systemBlockMessage("work cancelled; platform safety controls blocked execution"), cmd)
+			return g.block(ev.ToolName, systemBlockMessage("work cancelled; platform safety controls blocked execution"), cmd, causePlatformBlock)
 		}
 		ask = &dec
 	}
 	if len(unpinned) > 0 {
 		res, merged := g.requestTargets(ctx, scope, ev, unpinned, ask)
 		if res.Code != "" {
-			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
+			return g.block(ev.ToolName, TargetBlockMessage(res), cmd, "")
 		}
 		if merged {
 			// The approval of the target request answered the ask as well.
@@ -397,7 +400,8 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if ask != nil {
 		convID := intercept.ConvIDFromContext(ctx)
 		if !g.interceptor.HandleAsk(ctx, convID, dec, d.tool, d.input) {
-			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
+			// Terminal: the approval was rejected or timed out, no wait is left.
+			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd, causePlatformBlock)
 		}
 	}
 	return hook.Result{}
@@ -542,7 +546,29 @@ func systemBlockMessage(reason string) string {
 
 // BlockMessage is systemBlockMessage for a caller outside the hook (the custom
 // tool test endpoint): a rule block reads the same there as it does to a model.
-func BlockMessage(reason string) string { return systemBlockMessage(reason) }
+// Outside the hook there is no typed cause, so the platform code is the fallback.
+func BlockMessage(reason string) string {
+	return codedMessage(systemBlockMessage(reason), causePlatformBlock)
+}
+
+// causeForDecision maps a deny decision to the typed block code that matches
+// its origin: an explicit operator rule keeps the operator-rule code, while a
+// judge decision or an unreadable rule store are platform errors and use the
+// platform block code (BaaRai review on #1692).
+func causeForDecision(dec intercept.Decision) blockCause {
+	if dec.FromJudge || dec.StoreFailure {
+		return causePlatformBlock
+	}
+	return causeRuleBlocked
+}
+
+// DecisionBlockMessage renders a deny decision with the block code that
+// matches its origin. The panel's custom-tool test endpoint uses it so an
+// explicit operator rule reads as a rule block there too, and a rule-store
+// failure never masquerades as the operator's decision.
+func DecisionBlockMessage(dec intercept.Decision) string {
+	return codedMessage(systemBlockMessage(dec.Message), causeForDecision(dec))
+}
 
 // maxBlockReasonRunes bounds the reason a block message carries back to the
 // model. Rule messages are operator text and judge or target reasons can embed
@@ -599,9 +625,86 @@ func (g *Guard) Attributions() map[string]int {
 	return out
 }
 
-func (g *Guard) block(tool, reason, cmd string) hook.Result {
-	g.record(tool, "block", reason, cmd)
-	return hook.Result{Decision: "block", Message: reason}
+// blockCause is the structured reason a call was blocked, carried from the
+// decision point so the typed code is never inferred from prose (BaaRai review
+// on #1692). An empty cause means the message already carries its own gate
+// code and codedMessage must leave it untouched.
+type blockCause string
+
+const (
+	causePlatformBlock blockCause = "[PLATFORM_BLOCK]"
+	causeRuleBlocked   blockCause = "TARGET_RULE_BLOCKED:"
+)
+
+func (g *Guard) block(tool, reason, cmd string, cause blockCause) hook.Result {
+	// The audit entry records exactly what the agent sees.
+	msg := codedMessage(reason, cause)
+	g.record(tool, "block", msg, cmd)
+	return hook.Result{Decision: "block", Message: msg}
+}
+
+// codedMessage puts the typed block code on a block message. A message that
+// already carries a platform banner keeps the banner first: the refusal matcher
+// in agent/platform_voice.go anchors on it, so the code goes right behind it.
+// A message with the target gate or advisory banner already carries its code
+// where it belongs and is left as it is.
+func codedMessage(reason string, cause blockCause) string {
+	const control = "[ARTEX platform control, not target defense] "
+	const advisory = "[ARTEX platform advisory, not target defense] "
+	switch {
+	case strings.HasPrefix(reason, control):
+		rest := strings.TrimLeft(strings.TrimPrefix(reason, control), " 	")
+		if hasTypedBlockCode(rest) || cause == "" {
+			return reason
+		}
+		return control + string(cause) + " " + rest
+	case strings.HasPrefix(reason, advisory):
+		rest := strings.TrimLeft(strings.TrimPrefix(reason, advisory), " 	")
+		if hasTypedBlockCode(rest) || cause == "" {
+			return reason
+		}
+		return advisory + string(cause) + " " + rest
+	default:
+		if cause == "" {
+			return reason
+		}
+		return string(cause) + " " + reason
+	}
+}
+
+// hasTypedBlockCode reports whether the text right after the platform
+// banner already carries one of the typed codes, in bracketed or bare
+// form. A code mentioned later inside the explanation does not count.
+func hasTypedBlockCode(msg string) bool {
+	for _, c := range []string{
+		"[LEASE_BLOCKED]", "[APPROVAL_PENDING]", "[TARGET_DENIED]",
+		"[TARGET_RESOLVE_FAILED]", "[PLATFORM_BLOCK]", "TARGET_APPROVAL_PENDING:",
+		"TARGET_DENIED:", "TARGET_RULE_BLOCKED:", "TARGET_RESOLVE_FAILED:",
+		"TARGET_GATE_UNAVAILABLE:", "TARGET_TOO_MANY:",
+	} {
+		if strings.HasPrefix(msg, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// blockCode derives a stable machine-readable code from a block reason so the
+// agent can react without parsing prose (lease, literal, approval, target).
+func blockCode(reason string) string {
+	l := strings.ToLower(reason)
+	switch {
+	case strings.Contains(l, "lease"):
+		return "[LEASE_BLOCKED]"
+	case strings.Contains(l, "approval") || strings.Contains(l, "pending"):
+		return "[APPROVAL_PENDING]"
+	case strings.Contains(l, "denied") || strings.Contains(l, "scope"):
+		return "[TARGET_DENIED]"
+	case strings.Contains(l, "resolve"):
+		return "[TARGET_RESOLVE_FAILED]"
+	default:
+		return "[PLATFORM_BLOCK]"
+	}
 }
 
 func (g *Guard) record(tool, action, reason, cmd string) {

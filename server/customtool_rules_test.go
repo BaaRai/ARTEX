@@ -36,6 +36,9 @@ func TestCustomToolTestEndpointAppliesRules(t *testing.T) {
 		if code != 200 || out["is_error"] != true || !strings.Contains(fmt.Sprint(out["output"]), "the test endpoint is forbidden") {
 			t.Errorf("%s: %d %v, want the rule's refusal", c.name, code, out)
 		}
+		if !strings.Contains(fmt.Sprint(out["output"]), "TARGET_RULE_BLOCKED:") {
+			t.Errorf("%s: %v, an explicit operator rule must carry TARGET_RULE_BLOCKED: (BaaRai review on #1692)", c.name, out["output"])
+		}
 	}
 
 	// The deny is an audit entry, keyed to the rendered command the endpoint

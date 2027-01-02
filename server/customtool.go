@@ -399,7 +399,7 @@ func (s *Server) gateTestTool(ctx context.Context, kind, toolName string, matchI
 	switch dec.Action {
 	case "deny":
 		ic.Log(ctx, intercept.ConvIDFromContext(ctx), dec, toolName, auditInput, "denied")
-		return guard.BlockMessage(dec.Message), true
+		return guard.DecisionBlockMessage(dec), true
 	case "ask":
 		if !ic.HandleAsk(ctx, intercept.ConvIDFromContext(ctx), dec, toolName, auditInput) {
 			return guard.BlockMessage("manual approval not granted (user rejected or approval timed out)"), true
