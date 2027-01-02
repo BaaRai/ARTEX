@@ -1546,6 +1546,25 @@ func (b *DockerBackend) removeOwnedContainer(ctx context.Context, name, taskID, 
 	return b.removeContainer(ctx, holderID)
 }
 
+// removeTrackedProxy removes the task's tracked proxy by its ID. The ID is
+// one this runner created and recorded, so removal needs no name inspect:
+// depending on that inspect would leave the old proxy running with its
+// previous policy whenever the inspect failed while removal would have
+// succeeded. tc.proxyID is cleared only once removal or absence is
+// confirmed (removeContainer treats a 404 as absence), so a failed removal
+// keeps the ID for a later retry or Delete instead of forgetting a proxy
+// that may still be running.
+func (b *DockerBackend) removeTrackedProxy(ctx context.Context, tc *taskContainers) {
+	if tc.proxyID == "" {
+		return
+	}
+	if err := b.removeContainer(ctx, tc.proxyID); err != nil {
+		log.Printf("[runner] remove tracked proxy %s for task %s: %v", tc.proxyID, tc.taskID, err)
+		return
+	}
+	tc.proxyID = ""
+}
+
 // mountPair is one mount of the runner's own container. Type is the Docker mount
 // type ("bind", "volume", "tmpfs"); only a bind maps a real host path, so callers
 // that resolve a host path from a destination must require Type == "bind".
@@ -2388,8 +2407,10 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 			// Fall through to proxy reconciliation below.
 		} else if !proxyOK && tc.proxyID != "" {
 			tc.retireProxyAddr()
-			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID = ""
+			// Keep the ID if removal is not confirmed: reconciliation
+			// below retries the tracked removal, and Delete must still
+			// be able to remove a proxy that may be running.
+			b.removeTrackedProxy(ctx, tc)
 			tc.proxyExtraHosts = ""
 			tc.panelDialToken = ""
 			tc.proxyOnCaptureNet = false
@@ -2619,15 +2640,17 @@ func (b *DockerBackend) ensureProxyLocked(ctx context.Context, tc *taskContainer
 	// Recreate the proxy: it is missing, its scope/mappings changed, or it must
 	// be rebuilt with CaptureNet in ARTEX_NEVER_CIDRS and a panel-dial token.
 	// The old proxy goes first: it must not outlive a failed replacement.
-	// Removal is by inspected ID after the holder's labels prove this
-	// runner created it for this task, never by name: a foreign holder of
-	// the proxy name is left in place and the create below surfaces the
-	// conflict.
+	// The tracked proxy is removed by its recorded ID, which needs no name
+	// inspect, and its ID is forgotten only once that removal is confirmed.
+	// Any remaining holder of the proxy name is then cleared only by
+	// inspected ID after its labels prove this runner created it for this
+	// task, never by name: a foreign holder is left in place and the create
+	// below surfaces the conflict.
 	tc.retireProxyAddr()
+	b.removeTrackedProxy(ctx, tc)
 	if err := b.removeOwnedContainer(ctx, proxyName, taskID, ComponentProxy); err != nil {
 		log.Printf("[runner] remove stale proxy %s before recreate: %v", proxyName, err)
 	}
-	tc.proxyID = ""
 	tc.proxyExtraHosts = ""
 	tc.panelDialToken = ""
 	tc.proxyOnCaptureNet = false

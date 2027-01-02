@@ -842,3 +842,147 @@ func TestDockerBackendKeepsProxyAddrWhenDeleteCannotRemoveProxy(t *testing.T) {
 		t.Fatalf("proxy creates %d, worker creates %d; want the proxy reused and one new worker", proxyCreates, workers)
 	}
 }
+
+// Recreating the proxy after a scope change must remove the tracked proxy
+// by its ID, without depending on inspecting the proxy name: if that
+// inspect fails, the old proxy would otherwise keep running with the
+// previous policy while its ID is forgotten, so a later Delete could not
+// remove it either. The tracked ID is cleared only once removal (or
+// absence) is confirmed.
+func TestDockerBackendRemovesTrackedProxyByIDWhenNameInspectFails(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "12"}
+
+	var mu sync.Mutex
+	proxySeq := 0
+	currentProxy := ""
+	nameInspectFails := false
+	proxyDeleteFails := false
+	deletes := map[string]int{}
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /networks/artex-task-12":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+		case "GET /networks/egress-net":
+			_, _ = w.Write([]byte("{}"))
+		case "GET /networks":
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+		case "GET /containers/artex-egress-12/json":
+			if nameInspectFails {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if currentProxy == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": currentProxy,
+				"Config": map[string]any{"Labels": map[string]string{
+					LabelManagedBy: ManagedByRunner,
+					LabelTask:      "12",
+					LabelComponent: ComponentProxy,
+				}},
+			})
+		case "DELETE /containers/proxy-1", "DELETE /containers/proxy-2":
+			id := strings.TrimPrefix(r.URL.Path, "/containers/")
+			deletes[id]++
+			if proxyDeleteFails {
+				http.Error(w, "device or resource busy", http.StatusInternalServerError)
+				return
+			}
+			if currentProxy == id {
+				currentProxy = ""
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "DELETE /containers/worker-1", "DELETE /networks/artex-task-12":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /networks/egress-net/connect":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /containers/create":
+			switch r.URL.Query().Get("name") {
+			case "artex-egress-12":
+				if currentProxy != "" {
+					w.WriteHeader(http.StatusConflict)
+					_, _ = w.Write([]byte(`{"message":"name already in use"}`))
+					return
+				}
+				proxySeq++
+				currentProxy = fmt.Sprintf("proxy-%d", proxySeq)
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": currentProxy})
+			case "artex-worker-12":
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+			default:
+				http.NotFound(w, r)
+			}
+		case "POST /containers/proxy-1/start", "POST /containers/proxy-2/start", "POST /containers/worker-1/start":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /containers/proxy-1/json", "GET /containers/proxy-2/json":
+			n := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/proxy-"), "/json")
+			fmt.Fprintf(w, `{"State":{"StartedAt":"2026-12-21T10:00:0%sZ"},"NetworkSettings":{"Networks":{"artex-task-12":{"IPAddress":"172.29.0.%s"}}}}`, n, n)
+		case "POST /containers/worker-1/exec":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+		case "POST /exec/exec-1/start":
+			w.WriteHeader(http.StatusOK)
+		case "GET /exec/exec-1/json":
+			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+
+	transport := b.http.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	if _, err := b.Exec(ctx, "12", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000}); err != nil {
+		t.Fatalf("Exec #1: %v", err)
+	}
+
+	// Scope approved while inspecting the proxy name fails: the tracked
+	// proxy-1 must still be removed by ID and replaced.
+	mu.Lock()
+	nameInspectFails = true
+	mu.Unlock()
+	if _, err := b.Exec(ctx, "12", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, ScopeDomains: []string{"xxx.com"}}); err != nil {
+		t.Fatalf("Exec #2 (scope change, name inspect failing): %v", err)
+	}
+	mu.Lock()
+	if deletes["proxy-1"] != 1 || currentProxy != "proxy-2" {
+		t.Fatalf("deletes=%v currentProxy=%q, want proxy-1 removed by tracked ID and proxy-2 created", deletes, currentProxy)
+	}
+	// Scope revoked while both the name inspect and the tracked removal
+	// fail: setup must fail without forgetting proxy-2, so Delete can
+	// still remove the proxy running the previous policy.
+	proxyDeleteFails = true
+	mu.Unlock()
+	if _, err := b.Exec(ctx, "12", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000}); err == nil {
+		t.Fatal("Exec #3 succeeded although the old proxy could not be removed or inspected")
+	}
+	if tc := b.tasks["12"]; tc == nil || tc.proxyID != "proxy-2" {
+		t.Fatalf("tracked proxy after failed recreate = %+v, want proxyID proxy-2 retained", tc)
+	}
+	mu.Lock()
+	proxyDeleteFails = false
+	nameInspectFails = false
+	before := deletes["proxy-2"]
+	mu.Unlock()
+	if err := b.Delete(ctx, "12"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if deletes["proxy-2"] != before+1 || currentProxy != "" {
+		t.Fatalf("deletes=%v currentProxy=%q, want Delete to remove the retained proxy-2", deletes, currentProxy)
+	}
+}
