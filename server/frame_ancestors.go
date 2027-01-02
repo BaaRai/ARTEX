@@ -55,8 +55,8 @@ func ParseFrameAncestors(raw string) (string, error) {
 		}
 		if port := u.Port(); port != "" {
 			n, err := strconv.Atoi(port)
-			if err != nil || n > 65535 {
-				return "", fmt.Errorf("entry %d: invalid origin, port must be at most 65535", entry)
+			if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+				return "", fmt.Errorf("entry %d: invalid origin, port must be between 1 and 65535 without leading zeros", entry)
 			}
 			host += ":" + port
 		}
