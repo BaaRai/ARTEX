@@ -49,7 +49,7 @@ func TestWrappedAndKubeExecArgvIncludeExecIDAndCallToken(t *testing.T) {
 	if !slices.Contains(dockerArgv, "--exec-id="+execID) {
 		t.Fatalf("wrappedExecArgv missing --exec-id: %v", dockerArgv)
 	}
-	kubeArgv := kubeExecArgv(req, "10.96.0.10", LandlockEnforce)
+	kubeArgv := kubeExecArgv(req, "10.96.0.10", LandlockEnforce, nil)
 	if !slices.Contains(kubeArgv, "--exec-id="+execID) {
 		t.Fatalf("kubeExecArgv missing --exec-id: %v", kubeArgv)
 	}

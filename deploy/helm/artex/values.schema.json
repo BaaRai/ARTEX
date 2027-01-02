@@ -131,6 +131,14 @@
       "properties": {
         "runtimeClassName": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$" },
         "landlock": { "enum": ["enforce", "required", "off"] },
+        "nmap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxProbes": { "type": "integer", "anyOf": [{ "const": 0 }, { "minimum": 1, "maximum": 65535 }] },
+            "scanBudgetSeconds": { "type": "integer", "anyOf": [{ "const": 0 }, { "minimum": 1, "maximum": 86400 }] }
+          }
+        },
         "globalDefaultPriorityClass": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$" },
         "selinuxLevel": { "type": "string", "pattern": "^(s0:c([0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3]),c([0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3]))?$" },
         "podReadyTimeout": {

@@ -107,6 +107,16 @@ func envOf(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
 }
 
+// envWith overlays m on base, for tests that add a limit variable to a proxy env.
+func envWith(base func(string) string, m map[string]string) func(string) string {
+	return func(k string) string {
+		if v, ok := m[k]; ok {
+			return v
+		}
+		return base(k)
+	}
+}
+
 // listenTarget is an open TCP port that accepts and closes connections.
 func listenTarget(t *testing.T) string {
 	t.Helper()
@@ -362,11 +372,12 @@ func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
 func TestTaskProxyScanBounded(t *testing.T) {
 	useServices(t)
 	tp := newTaskProxy(t, []string{"203.0.113.10/32", "203.0.113.11/32"}, nil, nil)
+	capped := envWith(tp.env, map[string]string{"ARTEX_NMAP_MAX_PROBES": "1024"})
 	for _, args := range [][]string{
 		{"-sT", "-Pn", "-p-", "203.0.113.10"},
 		{"-sT", "-Pn", "-p", "1-600", "203.0.113.10", "203.0.113.11"},
 	} {
-		code, out, errOut := scanWith(tp.env, args...)
+		code, out, errOut := scanWith(capped, args...)
 		if code != 1 || out != "" || !strings.Contains(errOut, "1024") {
 			t.Fatalf("%v not refused for its size: exit %d\n%s\n%s", args, code, out, errOut)
 		}
@@ -579,6 +590,9 @@ func TestTaskProxyScanNamesPortsCutOffByTheTimeLimit(t *testing.T) {
 	if strings.Contains(out, "38 port(s) INCONCLUSIVE") || strings.Contains(out, "Scan done") {
 		t.Fatalf("a scan that was cut off reads as a complete one:\n%s", out)
 	}
+	if strings.Index(out, "NOT SCANNED") > strings.Index(out, "Not shown:") {
+		t.Fatalf("a cut-off note must precede the port rows so it survives truncation:\n%s", out)
+	}
 	if !strings.Contains(out, "refused 4 scanned port(s)") {
 		t.Fatalf("the ports with an answer are missing:\n%s", out)
 	}
@@ -623,5 +637,92 @@ func TestTaskProxyScanCompleteRunHasNoUnscannedPorts(t *testing.T) {
 	code, out, errOut := scanWith(refuseUpTo(t, 100, func() {}), "-sT", "-Pn", "-n", "-p", "1-60", "203.0.113.10")
 	if code != 0 || strings.Contains(out, "NOT SCANNED") || !strings.Contains(out, "Scan done: 1 address(es)") {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+}
+
+// -p- is a full TCP range: 65535 ports on one target fit when no cap is set.
+func TestTaskProxyScanFullRangeAcceptedByDefault(t *testing.T) {
+	opts, err := parseArgsWithLimit([]string{"-sT", "-Pn", "-p-", "203.0.113.10"}, nil, defaultMaxProbes)
+	if err != nil {
+		t.Fatalf("parseArgs(-p-) failed: %v", err)
+	}
+	if len(opts.ports) != 65535 || opts.ports[0] != 1 || opts.ports[65534] != 65535 {
+		t.Fatalf("ports = %d entries [%d..%d], want 1..65535", len(opts.ports), opts.ports[0], opts.ports[len(opts.ports)-1])
+	}
+}
+
+// A scan larger than the old 1024-port limit completes under the default limit.
+func TestTaskProxyScanOver1024PortsCompletes(t *testing.T) {
+	useServices(t)
+	code, out, errOut := scanWith(refuseUpTo(t, 2100, func() {}), "-sT", "-Pn", "-n", "-p", "1000-2100", "203.0.113.10")
+	if code != 0 || !strings.Contains(out, "Scan done") || !strings.Contains(out, "1101 closed tcp ports") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+}
+
+// ARTEX_NMAP_MAX_PROBES sets the per-run connection cap: lower it to refuse
+// big scans, raise it to accept more than the default allows for several targets.
+func TestTaskProxyScanMaxProbesFromEnv(t *testing.T) {
+	useServices(t)
+	tp := newTaskProxy(t, []string{"203.0.113.10/32", "203.0.113.11/32"}, nil, nil)
+	capped := envWith(tp.env, map[string]string{"ARTEX_NMAP_MAX_PROBES": "1024"})
+	code, out, errOut := scanWith(capped, "-sT", "-Pn", "-p-", "203.0.113.10")
+	if code != 1 || out != "" || !strings.Contains(errOut, "1024") || !strings.Contains(errOut, "ARTEX_NMAP_MAX_PROBES") {
+		t.Fatalf("a lowered cap did not refuse -p-: exit %d\n%s\n%s", code, out, errOut)
+	}
+	if len(tp.dials()) != 0 || tp.audit.String() != "" {
+		t.Fatalf("a refused scan reached the proxy")
+	}
+
+	raised := envWith(refuseUpTo(t, 2100, func() {}), map[string]string{"ARTEX_NMAP_MAX_PROBES": "2048"})
+	code, out, errOut = scanWith(raised, "-sT", "-Pn", "-n", "-p", "1-2000", "203.0.113.10")
+	if code != 0 || !strings.Contains(out, "Scan done") || !strings.Contains(out, "2000 closed tcp ports") {
+		t.Fatalf("a raised cap did not accept 2000 ports: exit %d\n%s\n%s", code, out, errOut)
+	}
+}
+
+// An invalid limit variable fails before any connection is made.
+func TestTaskProxyScanInvalidLimitEnvRefused(t *testing.T) {
+	useServices(t)
+	for _, tc := range []struct{ key, val string }{
+		{"ARTEX_NMAP_MAX_PROBES", "0"},
+		{"ARTEX_NMAP_MAX_PROBES", "65536"},
+		{"ARTEX_NMAP_MAX_PROBES", "abc"},
+		{"ARTEX_NMAP_SCAN_BUDGET_S", "0"},
+		{"ARTEX_NMAP_SCAN_BUDGET_S", "86401"},
+		{"ARTEX_NMAP_SCAN_BUDGET_S", "soon"},
+	} {
+		code, out, errOut := scanWith(envOf(map[string]string{
+			"ALL_PROXY": "socks5h://127.0.0.1:1", tc.key: tc.val,
+		}), "-sT", "-Pn", "-p", "80", "203.0.113.10")
+		if code != 1 || out != "" || !strings.Contains(errOut, tc.key) {
+			t.Fatalf("%s=%q not refused: exit %d\n%s\n%s", tc.key, tc.val, code, out, errOut)
+		}
+	}
+}
+
+// ARTEX_NMAP_SCAN_BUDGET_S sets the scan time budget and the cut-off report names it.
+func TestTaskProxyScanBudgetFromEnv(t *testing.T) {
+	useServices(t)
+	env := envWith(refuseUpTo(t, 4, func() {}), map[string]string{"ARTEX_NMAP_SCAN_BUDGET_S": "1"})
+	code, out, errOut := scanWith(env, "-sT", "-Pn", "-n", "-T2", "-p", "1-30", "203.0.113.10")
+	if code != 0 || !strings.Contains(out, "reached its time limit of 1s") ||
+		!strings.Contains(out, "NOT SCANNED: 26 port(s)") || !strings.Contains(out, "-p 5-30\n") {
+		t.Fatalf("budget env not applied: exit %d\n%s\n%s", code, out, errOut)
+	}
+}
+
+// Every cutoff note goes out before any target's port rows, so a huge first
+// host cannot push a later host's retry list past the stdout limit.
+func TestTaskProxyScanCutoffNotesBeforeAllPortRows(t *testing.T) {
+	o := &options{targets: []string{"203.0.113.10", "203.0.113.11"}, ports: []int{80, 81}, cutOff: "reached its time limit of 1s"}
+	results := []result{
+		{target: "203.0.113.10", port: 80, state: stateOpen, reason: "proxy-connect"},
+		{target: "203.0.113.11", port: 81, state: stateUnknown, reason: reasonNotScanned},
+	}
+	out := renderNormal("127.0.0.1:1080", o, results, nil, time.Second, true)
+	note, row := strings.Index(out, "NOT SCANNED"), strings.Index(out, "80/tcp")
+	if note < 0 || row < 0 || note > row {
+		t.Fatalf("cutoff note for the second target must come before the first target's rows:\n%s", out)
 	}
 }

@@ -130,6 +130,11 @@ type KubeConfig struct {
 	// whenever CaptureUpstream is set.
 	CapturePodLabels map[string]string
 
+	// NmapMaxProbes and NmapScanBudgetSeconds are the operator-set artex-nmap
+	// limits passed into the worker environment. Zero leaves the wrapper default.
+	NmapMaxProbes         int
+	NmapScanBudgetSeconds int
+
 	// allowPlainHTTP lets tests use an http:// fake API server. Never set in
 	// production: the service-account token would travel in clear.
 	allowPlainHTTP bool
@@ -1968,7 +1973,7 @@ func missingTaskShell(stderr string) bool {
 // even if a reserved name ever got past ValidateEnv. Env names are validated by
 // ValidateEnv (no '='), workdir by ValidateExecRequest (inside /workspace), and
 // nothing passes through a shell.
-func kubeExecArgv(req ExecRequest, proxyIP, landlockMode string) []string {
+func kubeExecArgv(req ExecRequest, proxyIP, landlockMode string, extraEnv [][2]string) []string {
 	envList := make([]string, 0, len(req.Env))
 	for k, v := range req.Env {
 		envList = append(envList, k+"="+v)
@@ -1983,7 +1988,7 @@ func kubeExecArgv(req ExecRequest, proxyIP, landlockMode string) []string {
 	if req.Capture != nil {
 		callToken = req.Capture.CallToken
 	}
-	for _, kv := range workerBaseEnvWithCallToken(proxyIP, callToken) {
+	for _, kv := range append(workerBaseEnvWithCallToken(proxyIP, callToken), extraEnv...) {
 		out = append(out, kv[0]+"="+kv[1])
 	}
 	out = append(out, "/usr/local/bin/artex-exec-wrap", landlockExecFlag(landlockMode))
@@ -2033,7 +2038,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	execCtx, cancel := context.WithTimeout(ctx, timeout+12*time.Second)
 	defer cancel()
 	execStart := time.Now()
-	stdout, stderr, truncated, code, err := b.podExec(execCtx, kt.workerPod, kubeExecArgv(req, kt.proxyIP, b.LandlockMode()), MaxOutputBytes)
+	stdout, stderr, truncated, code, err := b.podExec(execCtx, kt.workerPod, kubeExecArgv(req, kt.proxyIP, b.LandlockMode(), NmapWorkerEnv(b.cfg.NmapMaxProbes, b.cfg.NmapScanBudgetSeconds)), MaxOutputBytes)
 	if err != nil {
 		// The command may still run (cancelled, stream broken, read limit hit).
 		// Keep an unconfirmed heavy exec counted until its pod is gone.

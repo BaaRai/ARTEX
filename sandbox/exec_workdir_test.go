@@ -392,7 +392,7 @@ func TestExecWorkdirSetupGetsCommandEnv(t *testing.T) {
 		}
 		return strings.Join(parts, " ")
 	}
-	if got, want := envOf(f.execCreates[0]), envOf(f.execCreates[1]); got != want || got != "BAZ=qux FOO=bar" {
+	if got, want := envOf(f.execCreates[0]), envOf(f.execCreates[1]); got != want || !strings.Contains(got, "BAZ=qux FOO=bar") {
 		t.Fatalf("mkdir Env = %q, real exec Env = %q, want both to carry the request environment", got, want)
 	}
 }

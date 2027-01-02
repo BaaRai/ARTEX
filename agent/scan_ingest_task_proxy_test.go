@@ -130,3 +130,30 @@ func TestScanIngestTaskProxyHostName(t *testing.T) {
 		t.Errorf("detail %+v, want the host and no ip", d)
 	}
 }
+
+// A cut-off task-proxy scan keeps its incomplete coverage in the stored fact.
+// Ports the scan never answered for arrive as state "inconclusive" with reason
+// not-scanned or time-limit; dropping them would record a partial scan as a
+// complete "0 open ports" negative.
+func TestScanIngestTaskProxyUnscannedCoverage(t *testing.T) {
+	t.Parallel()
+	s := parseScan(t, "nmap-xml", `<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="artex-nmap" args="nmap -Pn -sT -n -p 1-3 203.0.113.10 -oX scan.xml" version="task-proxy-connect">
+<scaninfo type="connect" protocol="tcp"></scaninfo>
+<host><status state="up" reason="conn-refused"></status>
+<address addr="203.0.113.10" addrtype="ipv4"></address>
+<ports>
+<port protocol="tcp" portid="1"><state state="closed" reason="conn-refused"></state><service name="tcpmux" method="table"></service></port>
+<port protocol="tcp" portid="2"><state state="inconclusive" reason="time-limit"></state><service name="unknown" method="table"></service></port>
+<port protocol="tcp" portid="3"><state state="inconclusive" reason="not-scanned"></state><service name="unknown" method="table"></service></port>
+</ports></host>
+</nmaprun>
+`)
+	if len(s.Facts) != 1 || s.Facts[0].Summary != "nmap: host 203.0.113.10 has 0 open ports; 1 closed: 1/tcp; 2 not scanned" {
+		t.Fatalf("facts %+v, want the unscanned count in the summary", s.Facts)
+	}
+	d := decodeScanDetail(t, s.Facts[0])
+	if d["unscanned_ports"] != float64(2) {
+		t.Fatalf("detail %+v, want unscanned_ports 2", d)
+	}
+}

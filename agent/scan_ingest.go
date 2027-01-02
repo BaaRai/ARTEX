@@ -346,6 +346,7 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 	}]bool{}
 	filteredCount, reachedCount, unreachCount := 0, 0, 0
 	closedCount := 0
+	unscannedCount := 0
 	var closed []string
 	reasonSet := map[string]struct{}{}
 	rawReasonSet := map[string]struct{}{}
@@ -395,6 +396,13 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		if isFilteredNmapState(p.State.State) {
 			filteredCount = clampNmapAdd(filteredCount, 1)
 			recordFilteredReason(p.State.Reason, 1)
+			continue
+		}
+		// Ports the scan never answered for (cut off at the time limit or
+		// stopped before probing) must not vanish: a partial scan would then
+		// read as a complete "0 open ports" negative.
+		if p.State.State == "inconclusive" && (p.State.Reason == "not-scanned" || p.State.Reason == "time-limit") {
+			unscannedCount = clampNmapAdd(unscannedCount, 1)
 			continue
 		}
 		if p.State.State != "open" {
@@ -475,12 +483,18 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			detail["closed_port_list"] = closed
 		}
 	}
+	if unscannedCount > 0 {
+		detail["unscanned_ports"] = unscannedCount
+	}
 	inconclusive := len(list) == 0 && reachedCount == 0 && unreachCount > 0
 	var summary string
 	if inconclusive {
 		reasonSuffix := formatNmapReasons(reasons)
 		s.note("hosts", fmt.Sprintf("%s (scan inconclusive: 0 open ports, %d filtered%s)", host, filteredCount, reasonSuffix))
 		summary = fmt.Sprintf("nmap: host %s scan inconclusive (0 open ports; %d filtered%s)", host, filteredCount, reasonSuffix)
+		if unscannedCount > 0 {
+			summary += fmt.Sprintf("; %d not scanned", unscannedCount)
+		}
 	} else {
 		if ip != "" {
 			s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
@@ -513,6 +527,9 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			if closedCount > len(shownClosed) && len(shownClosed) > 0 {
 				summary += fmt.Sprintf(" and %d more", closedCount-len(shownClosed))
 			}
+		}
+		if unscannedCount > 0 {
+			summary += fmt.Sprintf("; %d not scanned", unscannedCount)
 		}
 	}
 	detail["ports"] = ports

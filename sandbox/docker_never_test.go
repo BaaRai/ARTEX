@@ -28,12 +28,23 @@ type fakeProxyDocker struct {
 	nets             string // GET /networks body; "" answers 500
 	env              []string
 	workerEnv        []string
+	execEnv          []string
 	creates, removes int
 }
 
 func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
+	return newFakeProxyDockerConfig(t, DockerConfig{})
+}
+
+func newFakeProxyDockerConfig(t *testing.T, cfg DockerConfig) (*DockerBackend, *fakeProxyDocker) {
 	root := t.TempDir()
-	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
+	if cfg.WorkspaceRoot == "" {
+		cfg.WorkspaceRoot = root
+	}
+	if cfg.AuditRoot == "" {
+		cfg.AuditRoot = root
+	}
+	b := NewDockerBackend(cfg)
 	f := &fakeProxyDocker{nets: dockerNets}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -61,6 +72,9 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(r.URL.Query().Get("name"), "artex-")})
 		case "POST /containers/worker-n1/exec":
+			var spec struct{ Env []string }
+			_ = json.NewDecoder(r.Body).Decode(&spec)
+			f.execEnv = spec.Env
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 		case "POST /exec/exec-1/start":
 		case "GET /exec/exec-1/json":

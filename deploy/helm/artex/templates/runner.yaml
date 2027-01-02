@@ -186,6 +186,14 @@ spec:
             {{- end }}
             - name: ARTEX_LANDLOCK
               value: {{ .Values.sandbox.landlock | default "enforce" | quote }}
+            {{- with (.Values.sandbox.nmap).maxProbes }}
+            - name: ARTEX_NMAP_MAX_PROBES
+              value: {{ . | int64 | quote }}
+            {{- end }}
+            {{- with (.Values.sandbox.nmap).scanBudgetSeconds }}
+            - name: ARTEX_NMAP_SCAN_BUDGET_S
+              value: {{ . | int64 | quote }}
+            {{- end }}
             - name: ARTEX_KUBE_DNS_NAMESPACE
               value: {{ .Values.sandbox.dns.namespace | quote }}
             - name: ARTEX_KUBE_DNS_LABELS

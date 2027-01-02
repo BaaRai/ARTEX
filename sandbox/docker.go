@@ -107,6 +107,10 @@ type DockerConfig struct {
 	// ObserveDockerMemory enables the read-only Docker memory observation in
 	// runner health. Default false leaves existing behavior unchanged.
 	ObserveDockerMemory bool
+	// NmapMaxProbes and NmapScanBudgetSeconds are the operator-set artex-nmap
+	// limits passed into the worker environment. Zero leaves the wrapper default.
+	NmapMaxProbes         int
+	NmapScanBudgetSeconds int
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -2293,6 +2297,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		if len(b.cfg.ADBAllowEndpoints) > 0 {
 			workerEnvList = append(workerEnvList, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
 		}
+		for _, kv := range NmapWorkerEnv(b.cfg.NmapMaxProbes, b.cfg.NmapScanBudgetSeconds) {
+			workerEnvList = append(workerEnvList, kv[0]+"="+kv[1])
+		}
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
@@ -2981,7 +2988,7 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, 
 		"Tty":          false,
 		"User":         fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
 		"WorkingDir":   "/workspace",
-		"Env":          execEnvList(req.Env),
+		"Env":          b.execEnv(req.Env),
 		"Cmd": wrappedExecArgv(ExecRequest{
 			Argv:       []string{"mkdir", "-p", "--", workdir},
 			TimeoutMS:  8000,
@@ -3094,6 +3101,17 @@ func prependSetupStderr(stderr, setupStderr string) (string, bool) {
 	return combined, false
 }
 
+// execEnv renders one Docker exec environment: the request variables plus the
+// current artex-nmap limits. An unset limit is sent as an empty value so a
+// reused worker overrides the value its container was created with.
+func (b *DockerBackend) execEnv(env map[string]string) []string {
+	list := execEnvList(env)
+	for _, kv := range NmapWorkerEnvOverride(b.cfg.NmapMaxProbes, b.cfg.NmapScanBudgetSeconds) {
+		list = append(list, kv[0]+"="+kv[1])
+	}
+	return list
+}
+
 // execEnvList renders a request environment for the Docker exec API in a
 // stable order. The workdir setup and the command get the same list.
 func execEnvList(env map[string]string) []string {
@@ -3159,7 +3177,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		}
 	}
 	wrappedArgv := wrappedExecArgv(req, landlockMode)
-	envList := execEnvList(req.Env)
+	envList := b.execEnv(req.Env)
 
 	createResp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
 		"AttachStdout": true,
