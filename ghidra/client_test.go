@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -439,6 +440,39 @@ func TestClient_FromEnvParallelCallsShareOneClient(t *testing.T) {
 			if c != clients[0] {
 				t.Fatal("parallel calls built more than one client")
 			}
+		}
+	}
+}
+
+func TestClient_ParseBaseURLRejectsEmptyHostname(t *testing.T) {
+	for _, raw := range []string{"http://:9090", "https://:443"} {
+		if _, err := parseBaseURL(raw); err == nil {
+			t.Errorf("parseBaseURL(%q) = nil, want error for missing hostname", raw)
+		}
+	}
+}
+
+func TestSameOriginURL_NormalizesDefaultPorts(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"http://ghidra/v1", "http://ghidra:80/v1", true},
+		{"https://ghidra/v1", "https://GHIDRA:443/v1", true},
+		{"http://ghidra:80/v1", "http://ghidra:8080/v1", false},
+		{"http://ghidra:80/v1", "https://ghidra:443/v1", false},
+	}
+	for _, tc := range cases {
+		ua, err := url.Parse(tc.a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ub, err := url.Parse(tc.b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sameOriginURL(ua, ub); got != tc.want {
+			t.Errorf("sameOriginURL(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
 	}
 }
