@@ -407,19 +407,65 @@ func (d *DB) DeleteProxyPoolEntry(id int64) error {
 	})
 }
 
+// ProxyPoolActivationGuard is the checked version of a failover candidate and
+// of the entry that was active when that check ran. Activation refuses the
+// switch when either row has changed since.
+type ProxyPoolActivationGuard struct {
+	Address       string
+	Version       time.Time
+	ActiveID      int64
+	ActiveAddress string
+	ActiveVersion time.Time
+}
+
 // ActivateProxyPoolEntry makes entry id the active one and writes its address
 // as the global proxy, in one transaction. It does not apply the proxy: the
 // caller does, after this commits. check validates the address of the row
 // being committed; its error aborts the activation. sql.ErrNoRows when the
 // entry does not exist, ErrProxyPoolDisabled when it is disabled.
 func (d *DB) ActivateProxyPoolEntry(id int64, check func(address string) error) (out ProxyPoolEntry, err error) {
+	return d.activateProxyPoolEntry(id, check, nil)
+}
+
+// ActivateProxyPoolEntryIfCurrent is ActivateProxyPoolEntry, and it also
+// requires the candidate and the previously active entry to match guard.
+// ErrProxyPoolMoved when either row changed after it was checked.
+func (d *DB) ActivateProxyPoolEntryIfCurrent(id int64, guard ProxyPoolActivationGuard, check func(address string) error) (out ProxyPoolEntry, err error) {
+	return d.activateProxyPoolEntry(id, check, &guard)
+}
+
+func (d *DB) activateProxyPoolEntry(id int64, check func(address string) error, guard *ProxyPoolActivationGuard) (out ProxyPoolEntry, err error) {
 	err = d.proxyPoolTx(func(tx *sql.Tx) error {
 		e, err := scanProxyPoolEntry(tx.QueryRow(`SELECT `+proxyPoolCols+` FROM proxy_pool WHERE id=$1`, id))
 		if err != nil {
+			// A guarded failover treats a deleted candidate as a moved row, so
+			// the next candidate can still be tried. A manual activation keeps
+			// sql.ErrNoRows.
+			if guard != nil && errors.Is(err, sql.ErrNoRows) {
+				return ErrProxyPoolMoved
+			}
 			return err
 		}
 		if !e.Enabled {
+			if guard != nil {
+				return ErrProxyPoolMoved
+			}
 			return ErrProxyPoolDisabled
+		}
+		if guard != nil {
+			if e.Address != guard.Address || !e.UpdatedAt.Equal(guard.Version) {
+				return ErrProxyPoolMoved
+			}
+			active, err := scanProxyPoolEntry(tx.QueryRow(`SELECT ` + proxyPoolCols + ` FROM proxy_pool WHERE active`))
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrProxyPoolMoved
+				}
+				return err
+			}
+			if active.ID != guard.ActiveID || active.Address != guard.ActiveAddress || !active.UpdatedAt.Equal(guard.ActiveVersion) {
+				return ErrProxyPoolMoved
+			}
 		}
 		if err := check(e.Address); err != nil {
 			return err

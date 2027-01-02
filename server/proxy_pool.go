@@ -14,7 +14,8 @@ import (
 //
 // Stored candidates for the global egress proxy. Operator API only, never an
 // agent tool. Activating an entry makes its address the global proxy, so
-// whatever follows the global proxy follows the pool, and nothing else does.
+// whatever follows the global proxy follows the pool, sandboxed task commands
+// included. Saving the global proxy by hand deactivates the pool.
 // Setting the global proxy by hand in Settings deactivates the pool.
 //
 // An address is never returned: reads give maskedSecret and address_set. On

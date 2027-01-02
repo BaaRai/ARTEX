@@ -63,7 +63,85 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}/idle", rs.withAuth(rs.handleDeleteIdle))
+	rs.mux.HandleFunc("PUT /v1/egress-upstream-proxy", rs.withAuth(rs.handleEgressUpstream))
 	return rs, nil
+}
+
+// egressUpstreamSetter is implemented by the Docker backend. The Kubernetes
+// backend does not: a task pod has no egress proxy to send through.
+type egressUpstreamSetter interface {
+	SetEgressUpstreamProxy(ctx context.Context, raw string) error
+	RestoreStartupEgressUpstream(ctx context.Context) error
+}
+
+// maxEgressUpstreamBody bounds the request body of the egress upstream endpoint.
+// The payload is one proxy URL and one boolean; anything larger is not a valid
+// request, and reading it would only waste memory.
+const maxEgressUpstreamBody = 4096
+
+// handleEgressUpstream replaces the proxy task egress uses, or restores the
+// value the runner started with. The answer never includes the proxy URL.
+func (rs *RunnerServer) handleEgressUpstream(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Proxy          string `json:"proxy"`
+		RestoreStartup bool   `json:"restore_startup"`
+	}
+	// A payload that is not exactly one object with an explicit intent is
+	// rejected before anything is changed: an empty body, a bare `{}`, trailing
+	// data after the object and an oversized body all used to answer 200, and
+	// some of them still cleared the upstream.
+	//
+	// MaxBytesReader, not LimitReader: LimitReader turns an overflow into a clean
+	// EOF, so an oversized body would decode and apply, and its tail would never
+	// be seen by the trailing-data check.
+	body := http.MaxBytesReader(w, r.Body, maxEgressUpstreamBody)
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
+		return
+	}
+	// Trailing data means the caller sent more than the one object this endpoint
+	// accepts; reading it back is the only way to tell, since Decode stops at the
+	// end of the first value.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
+		return
+	}
+	if req.RestoreStartup && strings.TrimSpace(req.Proxy) != "" {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
+		return
+	}
+	if !req.RestoreStartup && strings.TrimSpace(req.Proxy) == "" {
+		// Clearing the upstream has its own intent: restore_startup with an empty
+		// startup value. An empty proxy here is an omission, not a request.
+		writeRunnerErr(w, http.StatusBadRequest, "invalid egress upstream request")
+		return
+	}
+	setter, ok := rs.backend.(egressUpstreamSetter)
+	if !ok {
+		writeRunnerErr(w, http.StatusConflict, "this runner backend cannot change the egress upstream proxy")
+		return
+	}
+	var err error
+	if req.RestoreStartup {
+		err = setter.RestoreStartupEgressUpstream(r.Context())
+	} else {
+		err = setter.SetEgressUpstreamProxy(r.Context(), req.Proxy)
+	}
+	if err != nil {
+		// The value is already active for new proxies; only the removal of an
+		// old task proxy failed, which a retry can finish.
+		if errors.Is(err, errEgressRemovalPending) {
+			log.Printf("[runner] egress upstream updated, but an old task proxy could not be removed")
+			writeRunnerErr(w, http.StatusServiceUnavailable, "the egress upstream proxy was saved, but an old task proxy could not be removed")
+			return
+		}
+		log.Printf("[runner] egress upstream proxy was not applied")
+		writeRunnerErr(w, http.StatusBadRequest, "the egress upstream proxy was not applied")
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // Handler returns the HTTP handler for artex-runner.

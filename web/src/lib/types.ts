@@ -1176,8 +1176,8 @@ export interface Settings {
   proxy_check_url?: string;
   proxy_check_url_set?: boolean;
   // Read only: sandbox execution mode ("required" | "off" | "") and whether the
-  // sandbox runner reports ARTEX_EGRESS_UPSTREAM_PROXY configured (null/absent
-  // when sandbox is off or runner health is unavailable).
+  // sandbox runner reports that task egress currently uses an upstream proxy
+  // (null/absent when sandbox is off or runner health is unavailable).
   sandbox_mode?: string;
   egress_upstream_proxy_configured?: boolean | null;
 }
@@ -1190,6 +1190,7 @@ export type ProxyPoolApplied = {
   recorder: ProxyApplyStep; // the recording proxy's upstream
   browser_sync: ProxyApplyStep; // the browser MCP's --proxy-server; a running browser takes it on restart
   agents: ProxyApplyStep; // agent rebuild, for capture-off Bash and WebFetch
+  sandbox: ProxyApplyStep; // the sandbox runner's task egress upstream
 };
 
 // Result of POST /api/proxy-pool/{id}/check. error and note are fixed server text.

@@ -3091,7 +3091,6 @@
   "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} ist nicht mehr der aktive Eintrag, daher wurde nichts geändert. Aktiviere ihn, wenn du zu ihm wechseln möchtest.",
   "That is the placeholder for a hidden saved value, not a proxy address.": "Das ist der Platzhalter für einen verborgenen gespeicherten Wert, keine Proxy-Adresse.",
   "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "Ein Proxy ist gespeichert (verborgen). Gib eine neue Adresse ein, um ihn zu ersetzen, oder wähle Leeren für eine direkte Verbindung.",
-  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "Der Sandbox-Modus ist erforderlich, und im Runner ist <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> nicht konfiguriert. Sandbox-Worker ignorieren die Einstellung „Globaler Proxy“ und benötigen diese Runner-Variable, um über einen Upstream-Proxy zu routen.",
   "Worker memory profile": "Speicherprofil des Workers",
   "Standard": "Standard",
   "Heavy": "Erhöht",
@@ -3186,5 +3185,9 @@
   "Python PoC copied": "Python-PoC kopiert",
   "No Python script generated.": "Kein Python-Skript erzeugt.",
   "Shell PoC copied": "Shell-PoC kopiert",
-  "No shell script generated.": "Kein Shell-Skript erzeugt."
+  "No shell script generated.": "Kein Shell-Skript erzeugt.",
+  "sandbox egress proxy": "Sandbox-Egress-Proxy",
+  "With <b>traffic capture</b> on, it acts as the recording proxy's <b>upstream</b> (traffic is still stored in full, then egresses through this proxy); with capture off, it is injected directly into the agent's bash / WebFetch egress. Sandboxed task commands use it too. Independent of the web search proxy and the LLM proxy.": "Bei aktiver <b>Traffic-Erfassung</b> wirkt er als <b>Upstream</b> des Aufzeichnungs-Proxys (der Traffic wird weiterhin vollständig gespeichert und verlässt das System danach über diesen Proxy); bei deaktivierter Erfassung wird er direkt in den bash-/WebFetch-Egress des Agenten eingefügt. Auch die Befehle von Sandbox-Aufgaben nutzen ihn. Unabhängig vom Websuche-Proxy und vom LLM-Proxy.",
+  "Stored candidates for the global proxy. Activating an entry makes its address the global proxy, so the pool covers exactly the traffic the global proxy covers, sandboxed task commands included. If the active entry fails its check, the following enabled entries are tried in list order, wrapping to the start, and the first that passes becomes the global proxy. Saving the global proxy by hand deactivates the pool.": "Gespeicherte Kandidaten für den globalen Proxy. Beim Aktivieren eines Eintrags wird seine Adresse zum globalen Proxy, sodass der Pool genau den Traffic abdeckt, den der globale Proxy abdeckt, einschließlich der Befehle von Sandbox-Aufgaben. Wenn der aktive Eintrag seine Prüfung nicht besteht, werden die folgenden aktivierten Einträge in Listenreihenfolge versucht, mit Rücksprung zum Anfang, und der erste, der besteht, wird zum globalen Proxy. Das manuelle Speichern des globalen Proxys deaktiviert den Pool.",
+  "Sandbox mode is required, and the runner is not sending task commands through the global proxy. Those commands keep the runner's current route until that proxy is applied.": "Der Sandbox-Modus ist erforderlich, und der Runner sendet die Befehle der Aufgaben noch nicht über den globalen Proxy. Diese Befehle behalten die aktuelle Route des Runners, bis dieser Proxy angewendet wird."
 }

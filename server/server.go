@@ -61,7 +61,7 @@ type Server struct {
 	engine        *Engine
 	ctx           context.Context
 
-	proxyChecks sync.Map // ids of the proxy pool entries being checked
+	proxyChecks sync.Map // ids of the proxy pool entries being checked, value chan struct{} closed when the check ends
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
@@ -323,6 +323,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	s.wireSandboxEgress(m)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -488,6 +489,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startTaskArchiveWorker()
 	s.startDreamer()
 	s.startDNSLogWatcher()
+	s.startProxyPoolFailover()
 	s.wireTargetDecisions()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	return s
@@ -5530,6 +5532,21 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, err.Error())
 				return
 			}
+			// The runner parses the address again with stricter rules (no
+			// fragment, a port, no loopback or management address). Validate it
+			// here as well, while the request can still be refused: saving a value
+			// the runner rejects would leave every task on its previous route.
+			if s.sandboxMode == sandbox.ModeRequired {
+				normalized, normErr := db.NormalizeProxyAddress(v)
+				if normErr != nil {
+					writeErr(w, 400, normErr.Error())
+					return
+				}
+				if _, parseErr := sandbox.ParseUpstreamProxy(normalized); parseErr != nil {
+					writeErr(w, 400, parseErr.Error())
+					return
+				}
+			}
 		}
 		req.GlobalProxy = &v
 	}
@@ -5583,7 +5600,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		update.noise = &noise
 	}
 	browserSync, err := s.m.saveSettings(r.Context(), update)
-	if err != nil {
+	// A sandbox apply failure is already committed. Finish the other settings
+	// updates, including the agent rebuild, and report the runner failure after.
+	sandboxNotApplied := errors.Is(err, errGlobalProxySavedSandboxNotApplied)
+	if err != nil && !sandboxNotApplied {
 		if req.ProxyCheckURL != nil || req.GlobalProxy != nil {
 			// The error is logged, not returned: it can be about a secret setting.
 			log.Printf("[settings] settings not saved or applied: %v", err)
@@ -5622,6 +5642,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// failed, so it is reported in the answer instead of failing the request.
 	if req.TrafficCapture != nil {
 		out["browser_sync"] = browserSync
+	}
+	if sandboxNotApplied {
+		msg := "the settings were saved but the sandbox runner did not take the proxy"
+		if strings.Contains(err.Error(), "recording proxy did not take it") {
+			msg = "the settings were saved but the recording proxy and the sandbox runner did not take the proxy"
+		}
+		log.Printf("[settings] %s", msg)
+		writeErr(w, 500, msg)
+		return
 	}
 	writeJSON(w, 200, out)
 }
@@ -6532,4 +6561,24 @@ func (s *Server) clearTaskTimeoutHandler(w http.ResponseWriter, r *http.Request)
 		"deadline_at":       0,
 		"remaining_seconds": 0,
 	})
+}
+
+// wireSandboxEgress hands the runner to the manager and pushes the saved proxy
+// before anything can start a task. A task proxy built while the runner still
+// has no upstream dials targets directly, so the first command of a restored
+// task would leave from the operator's address; the goroutine only keeps the
+// runner in step afterwards. Returns whether the sink was wired, so a test can
+// assert the push happened without starting the whole server.
+func (s *Server) wireSandboxEgress(m *Manager) bool {
+	if m == nil || s.sandboxMode != sandbox.ModeRequired {
+		return false
+	}
+	sink, ok := s.sandboxClient.(sandboxEgress)
+	if !ok {
+		return false
+	}
+	m.setSandboxEgress(sink)
+	s.pushSavedSandboxProxy()
+	go s.syncSandboxProxy(s.ctx)
+	return true
 }

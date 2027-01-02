@@ -127,6 +127,10 @@ func (c *capConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// probeProxyFn runs the proxy probe. A test replaces it to drive the failover
+// loop without real listeners; production always uses probeProxy.
+var probeProxyFn = probeProxy
+
 // probeProxy checks proxy, through echo when it is set. ctx bounds it.
 func probeProxy(ctx context.Context, proxy, echo *url.URL) proxyCheckResult {
 	start := time.Now()
@@ -533,11 +537,20 @@ func (s *Server) proxyPoolCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad proxy pool entry id")
 		return
 	}
-	if _, busy := s.proxyChecks.LoadOrStore(id, struct{}{}); busy {
+	done, owned := s.claimProxyCheck(id)
+	if !owned {
 		writeErr(w, 409, "a check of this entry is already running")
 		return
 	}
-	defer s.proxyChecks.Delete(id) // deferred: released on a panic too
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		s.releaseProxyCheck(id, done)
+	}
+	defer release() // released on a panic too
 	e, err := pg.GetProxyPoolEntry(id)
 	if err != nil {
 		proxyPoolWriteErr(w, err)
@@ -594,6 +607,15 @@ func (s *Server) proxyPoolCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	// Neither the address nor an error: only the outcome.
 	log.Printf("[proxy-pool] checked entry %d: ok=%t mode=%s", id, res.OK, res.Mode)
+	// Finish failover before answering. The settings page refreshes when this
+	// request ends, and that refresh has to see the entry failover activated.
+	// The check lock is released first: failover checks this same entry again.
+	// s.ctx, not the request, keeps a client disconnect from cancelling the
+	// switch, and server shutdown still stops it.
+	release()
+	if !res.OK && stored.Active {
+		s.failoverProxyPool(s.ctx)
+	}
 	out := proxyPoolEntryDTO(stored)
 	out.Check = &res
 	writeJSON(w, 200, out)
