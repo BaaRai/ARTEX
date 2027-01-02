@@ -79,10 +79,8 @@ INSERT INTO raw_udp_datagrams(
 		return "", fmt.Errorf("insert raw_udp_datagrams: %w", err)
 	}
 
-	if blobHash != "" {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash, exchange_id) VALUES(?, ?)`, blobHash, id); err != nil {
-			return "", fmt.Errorf("register raw udp blob ref: %w", err)
-		}
+	if err := registerBlobRefs(tx, id, blobHash); err != nil {
+		return "", fmt.Errorf("register raw udp blob ref: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

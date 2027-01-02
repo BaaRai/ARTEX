@@ -903,7 +903,7 @@ func withBashLoop(ctx context.Context, tc *actool.ToolContext, command string, r
 	if hooks.Begin == nil {
 		return run(ctx, tc, nil)
 	}
-	taskID := bashLoopTaskID(ctx)
+	taskID := wireTaskID(ctx)
 	if taskID == "" {
 		return run(ctx, tc, nil)
 	}

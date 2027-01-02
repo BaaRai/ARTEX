@@ -405,21 +405,8 @@ func (s *transparentServer) recoverOriginalDst(client net.Conn) (net.IP, int, er
 }
 
 func (s *transparentServer) dialTarget(targetAddr string) (net.Conn, error) {
-	baseCtx := context.Background()
-	if s.cfg.BaseContext != nil {
-		if ctx := s.cfg.BaseContext(); ctx != nil {
-			baseCtx = ctx
-		}
-	}
-	stopCtx, stopCancel := context.WithCancel(baseCtx)
+	stopCtx, stopCancel := stopBoundContext(s.cfg.BaseContext, s.stop)
 	defer stopCancel()
-	go func() {
-		select {
-		case <-s.stop:
-			stopCancel()
-		case <-stopCtx.Done():
-		}
-	}()
 
 	// Reuse the exact same egress governor (egress.Do) and target gate dialer
 	// (intercept.PinnedDialer / Interceptor.DialSOCKS5) used by HTTP and SOCKS5.

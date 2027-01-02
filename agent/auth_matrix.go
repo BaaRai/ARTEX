@@ -650,17 +650,9 @@ func recordBlindAuthMatrixExchange(ctx context.Context, req wire.RawHTTPRequest,
 	if !blindCSRF.HasRedactions() {
 		return recordBlindWireExchange(ctx, req, res, failure, policyStart...)
 	}
-	vault, ok := WireRecorderFrom(ctx).(sessionVaultReader)
-	if !ok {
-		return "", errors.New("session redactor unavailable; refusing unredacted recording")
-	}
-	reqHead, reqBody := res.RequestHead, res.RequestBody
-	if len(reqHead) == 0 {
-		h, b, _, err := req.BuildRequest()
-		if err != nil {
-			return "", err
-		}
-		reqHead, reqBody = h, b
+	vault, reqHead, reqBody, err := blindRecordInputs(ctx, req, res)
+	if err != nil {
+		return "", err
 	}
 
 	redactedReq := req
@@ -685,23 +677,5 @@ func recordBlindAuthMatrixExchange(ctx context.Context, req wire.RawHTTPRequest,
 		redactedRes.RequestHead = rewriteHeadHeaders(redactedRes.RequestHead, false, len(redactedRes.RequestBody))
 	}
 
-	redactedResp, allExtra, bodyOmitted := redactBlindResponse(vault, res, blindCSRF.AdaptedSecrets)
-	redactedRes.ResponseHead = redactedResp.ResponseHead
-	redactedRes.ResponseBody = redactedResp.ResponseBody
-	redactedRes.StatusLine = redactedResp.StatusLine
-	redactedRes.Error = redactedResp.Error
-	redactedRes.FramingAnomaly = redactedResp.FramingAnomaly
-	redactedFailure := string(vault.RedactSessionBytes([]byte(traffic.RedactBlindAdaptedText(failure, allExtra))))
-	if bodyOmitted {
-		redactedRes.Truncated = true
-		if strings.TrimSpace(redactedRes.Error) == "" && strings.TrimSpace(redactedFailure) == "" {
-			if string(redactedResp.ResponseBody) == blindOmittedTruncatedBodyMarker {
-				redactedFailure = "truncated response body omitted: could not be fully checked for redaction"
-			} else {
-				redactedFailure = "encoded response body omitted: could not be decoded for redaction"
-			}
-		}
-	}
-
-	return recordWireExchange(ctx, redactedReq, redactedRes, redactedFailure, policyStart...)
+	return finishBlindRecord(ctx, vault, redactedReq, res, redactedRes, failure, blindCSRF.AdaptedSecrets, policyStart...)
 }

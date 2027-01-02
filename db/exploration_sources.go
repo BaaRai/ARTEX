@@ -28,26 +28,19 @@ func (s *ExplorationStore) DirectSourceStoresContext(ctx context.Context) ([]Dir
 }
 
 func (s *ExplorationStore) directSourceStoresWithQueryer(ctx context.Context, q contextQuerier) ([]DirectSourceStore, error) {
-	rows, err := q.QueryContext(ctx, `
+	return queryListContext(ctx, q, func(rows *sql.Rows) (DirectSourceStore, error) {
+		var source TaskSource
+		if err := rows.Scan(&source.TaskID, &source.ExplorationID, &source.Description, &source.Goal, &source.Status); err != nil {
+			return DirectSourceStore{}, err
+		}
+		return DirectSourceStore{Task: source, Store: s.db.Exploration(source.ExplorationID)}, nil
+	}, `
 SELECT source.id, source.exploration_id, source.description, source.goal, source.status
 FROM tasks owner
 JOIN task_relations relation ON relation.task_id=owner.id
 JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
 WHERE owner.exploration_id=$1 AND owner.deleted_at IS NULL
 ORDER BY relation.created_at, source.id`, s.expID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []DirectSourceStore{}
-	for rows.Next() {
-		var source TaskSource
-		if err := rows.Scan(&source.TaskID, &source.ExplorationID, &source.Description, &source.Goal, &source.Status); err != nil {
-			return nil, err
-		}
-		out = append(out, DirectSourceStore{Task: source, Store: s.db.Exploration(source.ExplorationID)})
-	}
-	return out, rows.Err()
 }
 
 // TaskID returns the live task bound to this exploration. Explorations created

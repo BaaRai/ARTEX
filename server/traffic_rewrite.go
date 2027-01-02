@@ -239,13 +239,8 @@ func (s *Server) rewriteCreateRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rewriteUpdateRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, id, ok := s.pgRuleID(w, r)
 	if !ok {
-		writeErr(w, 400, "bad rule id")
 		return
 	}
 	var req rewriteRuleReq
@@ -277,13 +272,8 @@ func (s *Server) rewriteUpdateRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rewriteDeleteRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, id, ok := s.pgRuleID(w, r)
 	if !ok {
-		writeErr(w, 400, "bad rule id")
 		return
 	}
 	if err := pg.DeleteTrafficRewriteRule(id); err != nil {
@@ -296,13 +286,8 @@ func (s *Server) rewriteDeleteRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rewriteToggleRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, ok := pathInt(r, "id")
+	pg, id, ok := s.pgRuleID(w, r)
 	if !ok {
-		writeErr(w, 400, "bad rule id")
 		return
 	}
 	var req struct {

@@ -217,8 +217,8 @@ func (t *Traffic) observeForIntent(id, taskID string, intentID int64, rq request
 			ID: id, TaskID: taskID, IntentID: intentID, Method: rq.method, URL: rq.url.String(),
 			Host: rq.url.Host, Template: db.TemplatePath(rq.url.EscapedPath()), Status: rs.status,
 			DurationMS: durationMs, ReqHost: reqHost, At: time.Now(),
-			ReqHeader: reqHeaderClone(rq.header), ReqBody: observedBody(rq.header, rq.body),
-			RespHeader: respHeaderClone(rs.header), RespBody: respBody, RespBodyTruncated: respTruncated,
+			ReqHeader: rq.header.Clone(), ReqBody: observedBody(rq.header, rq.body),
+			RespHeader: rs.header.Clone(), RespBody: respBody, RespBodyTruncated: respTruncated,
 		}
 	}
 	if fn := t.observer.Load(); fn != nil {
@@ -238,20 +238,6 @@ func (t *Traffic) observeForIntent(id, taskID string, intentID int64, rq request
 		t.causalPublishMu.Unlock()
 	}
 	t.indexOOB(taskID, id, rq)
-}
-
-func reqHeaderClone(h http.Header) http.Header {
-	if h == nil {
-		return nil
-	}
-	return h.Clone()
-}
-
-func respHeaderClone(h http.Header) http.Header {
-	if h == nil {
-		return nil
-	}
-	return h.Clone()
 }
 
 // observedBody copies the first bytes of a body, decoded when it is compressed.

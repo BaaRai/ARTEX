@@ -205,7 +205,11 @@ FROM tasks WHERE id=$1`, taskID).Scan(&status, &accounts); err != nil {
 // earlier actor's authentication blocker. Entries are returned oldest-first so
 // newer writes cleanly supersede older ones on generic risk classes too.
 func (s *AssetStore) coverageResidualEntries(taskID int64) ([]CoverageEntry, error) {
-	rows, err := s.db.Query(`SELECT surface, risk_area, vector, actor, outcome, evidence, reason
+	entries, err := queryList(s.db, func(rows *sql.Rows) (CoverageEntry, error) {
+		var e CoverageEntry
+		err := rows.Scan(&e.Surface, &e.RiskArea, &e.Vector, &e.Actor, &e.Outcome, &e.Evidence, &e.Reason)
+		return e, err
+	}, `SELECT surface, risk_area, vector, actor, outcome, evidence, reason
 FROM (
   SELECT DISTINCT ON (surface, risk_area, COALESCE(vector,''), COALESCE(actor,''))
     id, surface, risk_area, COALESCE(vector,'') AS vector, COALESCE(actor,'') AS actor, outcome, evidence, reason
@@ -215,18 +219,6 @@ FROM (
 ) latest
 ORDER BY id ASC`, taskID)
 	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var entries []CoverageEntry
-	for rows.Next() {
-		var e CoverageEntry
-		if err := rows.Scan(&e.Surface, &e.RiskArea, &e.Vector, &e.Actor, &e.Outcome, &e.Evidence, &e.Reason); err != nil {
-			return nil, err
-		}
-		entries = append(entries, e)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(entries) > 0 {

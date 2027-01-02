@@ -364,6 +364,16 @@ func validateNumericID(raw, label string) (string, error) {
 	return strconv.FormatInt(n, 10), nil
 }
 
+func taskIDArg(rawArgs json.RawMessage) (string, error) {
+	var a struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal(rawArgs, &a); err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
+	return validateNumericID(a.TaskID, "task_id")
+}
+
 func parseOptionalNumericID(raw json.RawMessage, label string) (string, error) {
 	if len(raw) == 0 {
 		return "", nil
@@ -505,13 +515,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		}
 		return s.client.do(ctx, http.MethodGet, path, nil)
 	case "artex_get_task":
-		var a struct {
-			TaskID string `json:"task_id"`
-		}
-		if err := json.Unmarshal(rawArgs, &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
-		}
-		id, err := validateNumericID(a.TaskID, "task_id")
+		id, err := taskIDArg(rawArgs)
 		if err != nil {
 			return "", err
 		}
@@ -636,13 +640,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		}
 		return s.client.doComplete(ctx, http.MethodGet, "/api/exploration/findings/"+id+"/poc-bundle?"+q.Encode(), nil)
 	case "artex_get_task_coverage":
-		var a struct {
-			TaskID string `json:"task_id"`
-		}
-		if err := json.Unmarshal(rawArgs, &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
-		}
-		id, err := validateNumericID(a.TaskID, "task_id")
+		id, err := taskIDArg(rawArgs)
 		if err != nil {
 			return "", err
 		}
@@ -668,25 +666,13 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		}
 		return s.client.do(ctx, http.MethodGet, path, nil)
 	case "artex_get_task_egress":
-		var a struct {
-			TaskID string `json:"task_id"`
-		}
-		if err := json.Unmarshal(rawArgs, &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
-		}
-		id, err := validateNumericID(a.TaskID, "task_id")
+		id, err := taskIDArg(rawArgs)
 		if err != nil {
 			return "", err
 		}
 		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id+"/egress", nil)
 	case "artex_get_task_report":
-		var a struct {
-			TaskID string `json:"task_id"`
-		}
-		if err := json.Unmarshal(rawArgs, &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
-		}
-		id, err := validateNumericID(a.TaskID, "task_id")
+		id, err := taskIDArg(rawArgs)
 		if err != nil {
 			return "", err
 		}

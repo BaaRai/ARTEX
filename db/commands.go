@@ -86,7 +86,11 @@ type ToolStat struct {
 func (d *DB) ToolStats(expID *int64, q string) ([]ToolStat, error) {
 	where, args, _ := commandFilter(expID, q)
 
-	rows, err := d.Query(`
+	return queryList(d, func(rows *sql.Rows) (ToolStat, error) {
+		var s ToolStat
+		err := rows.Scan(&s.Tool, &s.Total, &s.Errors)
+		return s, err
+	}, `
 SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool, COUNT(*) AS total,
        COUNT(*) FILTER (WHERE COALESCE(r.is_error,false)) AS errors
 FROM activity u
@@ -94,20 +98,6 @@ LEFT `+ToolResultJoin+`
 `+where+`
 GROUP BY 1
 ORDER BY total DESC, tool ASC`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []ToolStat{}
-	for rows.Next() {
-		var s ToolStat
-		if err := rows.Scan(&s.Tool, &s.Total, &s.Errors); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
 }
 
 // ListCommands returns tool executions (tool_use + paired tool_result) across all

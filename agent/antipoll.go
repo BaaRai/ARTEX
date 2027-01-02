@@ -298,12 +298,7 @@ func classifyExtraPoll(name, paramsJSON string, autoClassify bool) pollCall {
 
 // A changed response can indicate progress, even for browser reads.
 func pollExtraRequireResponseHash() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH"))) {
-	case "0", "false", "off", "no":
-		return false
-	default:
-		return true
-	}
+	return !isFalsy(os.Getenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH"))
 }
 
 // extraToolParticipates selects direct calls for automatic classification

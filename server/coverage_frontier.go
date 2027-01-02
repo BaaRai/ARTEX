@@ -38,14 +38,8 @@ func (e *Engine) coverageFrontierOpen(t *Task) (bool, error) {
 
 // taskCoverageFrontier returns the Active-SLAM coverage frontier report for a task.
 func (s *Server) taskCoverageFrontier(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, as, ok := s.taskWithAssets(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	as := s.m.Assets()
-	if as == nil {
-		writeErr(w, 503, "asset store not enabled")
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
@@ -76,14 +70,8 @@ type waiveCoverageFrontierReq struct {
 // cells (with a mandatory reason) so coverage-mode tasks can complete without
 // probing intentionally skipped surfaces.
 func (s *Server) waiveTaskCoverageFrontier(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, as, ok := s.taskWithAssets(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	as := s.m.Assets()
-	if as == nil {
-		writeErr(w, 503, "asset store not enabled")
 		return
 	}
 	var req waiveCoverageFrontierReq

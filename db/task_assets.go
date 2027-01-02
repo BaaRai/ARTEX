@@ -380,7 +380,19 @@ WHERE task_id=$1 AND asset_id=ANY($2::bigint[])`, taskID, ids)
 // task's direct sources. Inherited non-terminal intents remain hidden, matching
 // the existing source-aware session contract.
 func (s *AssetStore) IntentAssets(taskID int64) ([]IntentAsset, error) {
-	rows, err := s.db.Query(`
+	return queryList(s.db, func(rows *sql.Rows) (IntentAsset, error) {
+		var asset IntentAsset
+		var sourceNodeID sql.NullInt64
+		if err := rows.Scan(&asset.IntentID, &asset.AssetID, &asset.Type, &asset.Label,
+			&asset.Source, &asset.SourceSummary, &sourceNodeID, &asset.SourceTaskID, &asset.Inherited); err != nil {
+			return asset, err
+		}
+		if sourceNodeID.Valid {
+			id := sourceNodeID.Int64
+			asset.SourceNodeID = &id
+		}
+		return asset, nil
+	}, `
 WITH context AS (
     SELECT task.id AS task_id, task.exploration_id, false AS inherited
     FROM tasks task
@@ -411,23 +423,4 @@ JOIN assets asset ON asset.id=anchor.asset_id
 LEFT JOIN task_asset_links link ON link.task_id=context.task_id AND link.asset_id=asset.id
 WHERE NOT context.inherited OR intent.state IN ('done','blocked','exhausted','stopped')
 ORDER BY context.inherited, intent.id DESC, asset.id`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []IntentAsset{}
-	for rows.Next() {
-		var asset IntentAsset
-		var sourceNodeID sql.NullInt64
-		if err := rows.Scan(&asset.IntentID, &asset.AssetID, &asset.Type, &asset.Label,
-			&asset.Source, &asset.SourceSummary, &sourceNodeID, &asset.SourceTaskID, &asset.Inherited); err != nil {
-			return nil, err
-		}
-		if sourceNodeID.Valid {
-			id := sourceNodeID.Int64
-			asset.SourceNodeID = &id
-		}
-		out = append(out, asset)
-	}
-	return out, rows.Err()
 }

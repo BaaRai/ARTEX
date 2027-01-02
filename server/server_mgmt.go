@@ -89,6 +89,19 @@ func pathInt(r *http.Request, name string) (int64, bool) {
 	return n, err == nil
 }
 
+func (s *Server) pgRuleID(w http.ResponseWriter, r *http.Request) (*db.DB, int64, bool) {
+	pg := s.pg(w)
+	if pg == nil {
+		return nil, 0, false
+	}
+	id, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "bad rule id")
+		return nil, 0, false
+	}
+	return pg, id, true
+}
+
 // decodeMaxBytes is the default JSON body cap. Multipart uploads get the larger
 // maxMultipartBodyBytes here instead; the upload handlers set their own,
 // tighter limit. A smaller MaxBytesReader installed by a handler still wins,
@@ -190,6 +203,15 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 		return tooLarge
 	}
 	return err
+}
+
+func writeBodyDecodeErr(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
+	} else {
+		writeErr(w, http.StatusBadRequest, err.Error())
+	}
 }
 
 // ---------- tasks (delete) ----------
@@ -2908,11 +2930,36 @@ func (s *Server) lookupModelIPs(ctx context.Context, host string) ([]netip.Addr,
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
 
+type dialAddrAllowlist struct {
+	mu               sync.Mutex
+	allowedDialAddrs map[string]bool
+}
+
+func (l *dialAddrAllowlist) allowDialAddr(addr netip.Addr, port int) {
+	if !addr.IsValid() || port < 1 || port > 65535 {
+		return
+	}
+	key := net.JoinHostPort(addr.Unmap().WithZone("").String(), strconv.Itoa(port))
+	l.mu.Lock()
+	if l.allowedDialAddrs == nil {
+		l.allowedDialAddrs = map[string]bool{}
+	}
+	l.allowedDialAddrs[key] = true
+	l.mu.Unlock()
+}
+
+func (l *dialAddrAllowlist) isAllowedDialAddr(addr netip.Addr, port string) bool {
+	key := net.JoinHostPort(addr.Unmap().WithZone("").String(), port)
+	l.mu.Lock()
+	ok := l.allowedDialAddrs[key]
+	l.mu.Unlock()
+	return ok
+}
+
 type modelURLGuard struct {
 	s                *Server
 	privateEndpoints map[string]bool
-	mu               sync.Mutex
-	allowedDialAddrs map[string]bool
+	dialAddrAllowlist
 }
 
 func newModelURLGuard(s *Server) *modelURLGuard {
@@ -2920,27 +2967,6 @@ func newModelURLGuard(s *Server) *modelURLGuard {
 		s:                s,
 		privateEndpoints: parsePrivateModelEndpoints(os.Getenv(LLMPrivateEndpointsEnv)),
 	}
-}
-
-func (g *modelURLGuard) allowDialAddr(addr netip.Addr, port int) {
-	if !addr.IsValid() || port < 1 || port > 65535 {
-		return
-	}
-	key := net.JoinHostPort(addr.Unmap().WithZone("").String(), strconv.Itoa(port))
-	g.mu.Lock()
-	if g.allowedDialAddrs == nil {
-		g.allowedDialAddrs = map[string]bool{}
-	}
-	g.allowedDialAddrs[key] = true
-	g.mu.Unlock()
-}
-
-func (g *modelURLGuard) isAllowedDialAddr(addr netip.Addr, port string) bool {
-	key := net.JoinHostPort(addr.Unmap().WithZone("").String(), port)
-	g.mu.Lock()
-	ok := g.allowedDialAddrs[key]
-	g.mu.Unlock()
-	return ok
 }
 
 func (g *modelURLGuard) blockDial(_, address string, _ syscall.RawConn) error {

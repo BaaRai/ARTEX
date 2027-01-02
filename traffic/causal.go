@@ -291,7 +291,7 @@ func (a *CausalAnalyzer) Observe(o Observed) {
 	if o.RespHeader != nil {
 		mime = o.RespHeader.Get("Content-Type")
 	}
-	sh := jepa.ShapeOf(o.Status, mime, causalJepaHeaders(o.RespHeader), o.RespBody, nil)
+	sh := jepa.ShapeOf(o.Status, mime, jepaHeaders(o.RespHeader), o.RespBody, nil)
 	displayTemplate := sanitizeSignalTemplate(template)
 
 	topo := precomputeCausalTopology(o, host, sh)
@@ -727,24 +727,6 @@ func causalSessionHash(h http.Header) string {
 	sort.Strings(tokens)
 	sum := sha256.Sum256([]byte("artex-causal-session-v1\x00" + strings.Join(tokens, "\x00")))
 	return hex.EncodeToString(sum[:16])
-}
-
-func causalJepaHeaders(h http.Header) []jepa.Header {
-	if len(h) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(h))
-	for k := range h {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var out []jepa.Header
-	for _, k := range keys {
-		for _, v := range h[k] {
-			out = append(out, jepa.Header{Name: k, Value: v})
-		}
-	}
-	return out
 }
 
 func (a *CausalAnalyzer) observeTimingLocked(task *causalTaskState, o Observed, host, method, template string) {

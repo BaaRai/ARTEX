@@ -3051,20 +3051,13 @@ func (t *Traffic) stateTwinTool(scope TaskScope) actool.CoreTool {
 			return permission.Allowed()
 		},
 		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
-			var args struct {
-				Host  string `json:"host"`
-				Limit int    `json:"limit"`
-			}
-			if err := json.Unmarshal(in, &args); err != nil {
-				return actool.Errorf("decode arguments: " + err.Error()), nil
-			}
-			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			host, limit, taskIDs, err := t.hostLimitArgs(ctx, scope, in)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			report, err := t.StateTwin(ctx, StateTwinOptions{
-				Host:    args.Host,
-				Limit:   args.Limit,
+				Host:    host,
+				Limit:   limit,
 				TaskIDs: taskIDs,
 			})
 			if err != nil {

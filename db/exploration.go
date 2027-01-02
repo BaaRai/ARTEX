@@ -1587,21 +1587,13 @@ WHERE exploration_id=$1 AND kind='goal' AND state='open')`, s.expID).Scan(&exist
 // it to tell "the goal set changed since the last planning round" apart from
 // "nothing the plan depends on changed".
 func (s *ExplorationStore) OpenGoalFingerprint() (string, error) {
-	rows, err := s.db.Query(`SELECT id FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='goal' AND state='open' ORDER BY id`, s.expID)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
+	ids, err := queryList(s.db, func(rows *sql.Rows) (string, error) {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return "", err
-		}
-		ids = append(ids, strconv.FormatInt(id, 10))
-	}
-	return strings.Join(ids, ","), rows.Err()
+		err := rows.Scan(&id)
+		return strconv.FormatInt(id, 10), err
+	}, `SELECT id FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='goal' AND state='open' ORDER BY id`, s.expID)
+	return strings.Join(ids, ","), err
 }
 
 // ClaimIntent atomically moves an open intent to running. Returns true if claimed.
@@ -2343,7 +2335,15 @@ func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, li
 		createdAt time.Time
 		matched   []string
 	}
-	rows, err := s.db.Query(`SELECT id, created_at,
+	results, err := queryList(s.db, func(rows *sql.Rows) (result, error) {
+		var r result
+		var matched string
+		if err := rows.Scan(&r.id, &r.createdAt, &matched); err != nil {
+			return r, err
+		}
+		r.matched = strings.Split(matched, "\n")
+		return r, nil
+	}, `SELECT id, created_at,
        array_to_string(ARRAY(SELECT line FROM unnest($3::text[]) AS line
                              WHERE strpos(COALESCE(a.detail,''), line) > 0
                                 OR strpos(COALESCE(a.summary,''), line) > 0), E'\n')
@@ -2354,21 +2354,6 @@ WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+`
                  OR strpos(COALESCE(a.summary,''), line) > 0)
 ORDER BY id DESC LIMIT $4`, s.expID, nodeID, lines, evidenceMaxToolResults)
 	if err != nil {
-		return 0, time.Time{}, false, false, false, err
-	}
-	var results []result
-	for rows.Next() {
-		var r result
-		var matched string
-		if err := rows.Scan(&r.id, &r.createdAt, &matched); err != nil {
-			rows.Close()
-			return 0, time.Time{}, false, false, false, err
-		}
-		r.matched = strings.Split(matched, "\n")
-		results = append(results, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return 0, time.Time{}, false, false, false, err
 	}
 	if len(results) == 0 {
@@ -2828,20 +2813,12 @@ func (s *ExplorationStore) CurrentMainSeg() (int, error) {
 // ListMainSessions returns every main-session segment newest-first, always including
 // the implicit original segment 0. Segment 0 carries no stored timestamp.
 func (s *ExplorationStore) ListMainSessions() ([]MainSession, error) {
-	rows, err := s.db.Query(`SELECT seq, created_at FROM main_sessions WHERE exploration_id=$1 ORDER BY seq DESC`, s.expID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []MainSession{}
-	for rows.Next() {
+	out, err := queryList(s.db, func(rows *sql.Rows) (MainSession, error) {
 		var m MainSession
-		if err := rows.Scan(&m.Seq, &m.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
+		err := rows.Scan(&m.Seq, &m.CreatedAt)
+		return m, err
+	}, `SELECT seq, created_at FROM main_sessions WHERE exploration_id=$1 ORDER BY seq DESC`, s.expID)
+	if err != nil {
 		return nil, err
 	}
 	out = append(out, MainSession{Seq: 0}) // implicit original session (oldest)
@@ -2870,19 +2847,13 @@ func (s *ExplorationStore) ActivityDetail(id int64) (string, error) {
 	return d.String, err
 }
 
-// scanTrace reads the summary-only column set shared by the worker-trace tools
+// scanTraceRow reads the summary-only column set shared by the worker-trace tools
 // (ActivityTrace / ActivityTraceSearch). Detail is never selected here — it is
 // pulled separately, on demand, via ActivityByIDs.
-func scanTrace(rows *sql.Rows) ([]Activity, error) {
-	out := []Activity{}
-	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.IsError, &a.Summary); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+func scanTraceRow(rows *sql.Rows) (Activity, error) {
+	var a Activity
+	err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.IsError, &a.Summary)
+	return a, err
 }
 
 const traceCols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(summary,'')`
@@ -2895,14 +2866,9 @@ func (s *ExplorationStore) ActivityTrace(nodeID int64, limit int) ([]Activity, e
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := s.db.Query(`SELECT `+traceCols+`
+	return queryList(s.db, scanTraceRow, `SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
 ORDER BY id LIMIT $3`, s.expID, nodeID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanTrace(rows)
 }
 
 // ActivityTraceForTerminalIntent returns one inherited work trace only while its
@@ -2911,18 +2877,13 @@ func (s *ExplorationStore) ActivityTraceForTerminalIntent(nodeID int64, limit in
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
+	return queryList(s.db, scanTraceRow, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND a.node_id=$2 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
 	ORDER BY a.id LIMIT $3`, s.expID, nodeID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanTrace(rows)
 }
 
 // traceSearchWhere returns the ILIKE predicate for worker-trace searches.
@@ -2954,22 +2915,14 @@ func (s *ExplorationStore) activityTraceSearch(ctx context.Context, nodeID *int6
 		limit = 100
 	}
 	like := likeContains(q)
-	var rows *sql.Rows
-	var err error
 	if nodeID != nil {
-		rows, err = s.db.QueryContext(ctx, `SELECT `+traceCols+`
+		return queryListContext(ctx, s.db, scanTraceRow, `SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
 AND `+traceSearchWhere("", includeDetail, "$3")+` ORDER BY id LIMIT $4`, s.expID, *nodeID, like, limit)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `SELECT `+traceCols+`
+	}
+	return queryListContext(ctx, s.db, scanTraceRow, `SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage')
 AND `+traceSearchWhere("", includeDetail, "$2")+` ORDER BY id LIMIT $3`, s.expID, like, limit)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanTrace(rows)
 }
 
 // ActivityTraceSearchForTerminalIntent is the scoped inherited search variant;
@@ -2989,7 +2942,7 @@ func (s *ExplorationStore) activityTraceSearchForTerminalIntent(ctx context.Cont
 		limit = 100
 	}
 	like := likeContains(q)
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
+	return queryListContext(ctx, s.db, scanTraceRow, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND a.node_id=$2 AND n.kind='intent'
@@ -2997,11 +2950,6 @@ func (s *ExplorationStore) activityTraceSearchForTerminalIntent(ctx context.Cont
 	  AND a.kind NOT IN ('thinking','usage')
 	  AND `+traceSearchWhere("a.", includeDetail, "$3")+`
 	ORDER BY a.id LIMIT $4`, s.expID, nodeID, like, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanTrace(rows)
 }
 
 // ActivityTraceSearchTerminalIntents searches inherited worker history without
@@ -3033,22 +2981,11 @@ func (s *ExplorationStore) AssetRefs(assetID int64) ([]AssetRef, error) {
 	if assetID <= 0 {
 		return []AssetRef{}, nil
 	}
-	rows, err := s.db.Query(`
-SELECT en.id, en.kind, en.state, en.payload
-FROM exploration_anchors ea
-JOIN exploration_nodes en ON en.id = ea.node_id
-WHERE ea.asset_id = $1 AND en.exploration_id = $2 AND en.kind IN ('intent','fact','finding')
-ORDER BY en.id DESC`, assetID, s.expID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []AssetRef{}
-	for rows.Next() {
+	return queryList(s.db, func(rows *sql.Rows) (AssetRef, error) {
 		var r AssetRef
 		var payload []byte
 		if err := rows.Scan(&r.ID, &r.Kind, &r.State, &payload); err != nil {
-			return nil, err
+			return r, err
 		}
 		var p map[string]any
 		_ = json.Unmarshal(payload, &p)
@@ -3058,9 +2995,13 @@ ORDER BY en.id DESC`, assetID, s.expID)
 				break
 			}
 		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+		return r, nil
+	}, `
+SELECT en.id, en.kind, en.state, en.payload
+FROM exploration_anchors ea
+JOIN exploration_nodes en ON en.id = ea.node_id
+WHERE ea.asset_id = $1 AND en.exploration_id = $2 AND en.kind IN ('intent','fact','finding')
+ORDER BY en.id DESC`, assetID, s.expID)
 }
 
 // NodeIDsAnchoredToAssets returns the set of fact/finding node IDs in this

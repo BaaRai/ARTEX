@@ -303,20 +303,9 @@ func selectForClaim(ctx context.Context, tx *sql.Tx, query string, args ...any) 
 
 func loadDeliveriesTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]*NotificationDelivery, error) {
 	ph, args := placeholders(1, ids)
-	rows, err := tx.QueryContext(ctx, joinedDeliveryQuery+` WHERE d.id IN (`+ph+`) ORDER BY d.id`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*NotificationDelivery{}
-	for rows.Next() {
-		dl, err := scanNotificationDelivery(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, dl)
-	}
-	return out, rows.Err()
+	return queryListContext(ctx, tx, func(rows *sql.Rows) (*NotificationDelivery, error) {
+		return scanNotificationDelivery(rows)
+	}, joinedDeliveryQuery+` WHERE d.id IN (`+ph+`) ORDER BY d.id`, args...)
 }
 
 // Results apply only to the claim that produced them. One claim sets the same

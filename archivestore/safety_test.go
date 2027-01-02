@@ -231,7 +231,7 @@ func TestS3RangeRetriesHaveOneWireAttemptEach(t *testing.T) {
 			}))
 			defer srv.Close()
 			store := testRangeStore(t, srv.URL)
-			if _, err := store.readArchiveChunk(context.Background(), "key", `"etag"`, 0, 9, 10); err == nil {
+			if _, err := store.readArchiveChunkVersion(context.Background(), "key", nil, `"etag"`, 0, 9, 10); err == nil {
 				t.Fatal("failed request accepted")
 			}
 			want := int32(archiveReadAttempts)

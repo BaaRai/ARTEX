@@ -32,12 +32,7 @@ func decodeTaskTemplateRequest(w http.ResponseWriter, r *http.Request, req *task
 	r.Body = http.MaxBytesReader(w, r.Body, maxTaskTemplateRequestBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
-		} else {
-			writeErr(w, http.StatusBadRequest, err.Error())
-		}
+		writeBodyDecodeErr(w, err)
 		return nil, false
 	}
 	var raw map[string]json.RawMessage

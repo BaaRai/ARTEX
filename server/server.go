@@ -3014,17 +3014,8 @@ func (s *Server) seed(t *Task, text string) {
 	if t != nil && s != nil && s.m != nil {
 		if as := s.m.Assets(); as != nil {
 			if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil && taskID > 0 {
-				if rows, err := as.ListTaskScope(taskID); err == nil {
-					for _, row := range rows {
-						if row.Kind == "app" && strings.TrimSpace(row.Value) != "" {
-							if appScopes == nil {
-								appScopes = map[string]bool{}
-							}
-							appScopes[strings.ToLower(strings.TrimSpace(row.Value))] = true
-							androidTask = true
-						}
-					}
-				}
+				appScopes = taskAppScopes(as, taskID)
+				androidTask = androidTask || len(appScopes) > 0
 			}
 		}
 	}
@@ -3115,16 +3106,24 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, dto)
 }
 
-// taskCoverage returns a task's rough asset test coverage (denominator/tested/backlog).
-func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) taskWithAssets(w http.ResponseWriter, r *http.Request) (*Task, *db.AssetStore, bool) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
-		return
+		return nil, nil, false
 	}
 	as := s.m.Assets()
 	if as == nil {
 		writeErr(w, 503, "asset store not enabled")
+		return nil, nil, false
+	}
+	return t, as, true
+}
+
+// taskCoverage returns a task's rough asset test coverage (denominator/tested/backlog).
+func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
+	t, as, ok := s.taskWithAssets(w, r)
+	if !ok {
 		return
 	}
 	// Asset coverage off → short-circuits {enabled:false}; the frontend hides the coverage card/progress accordingly.
@@ -3157,14 +3156,8 @@ func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
 // taskCoverageGraph returns the force-directed asset coverage graph for a task:
 // all in-scope assets (of every type) + the connecting root-domain/company nodes, each carrying tested/in_scope.
 func (s *Server) taskCoverageGraph(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, as, ok := s.taskWithAssets(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	as := s.m.Assets()
-	if as == nil {
-		writeErr(w, 503, "asset store not enabled")
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
@@ -3213,14 +3206,8 @@ func (s *Server) taskAssetRefs(w http.ResponseWriter, r *http.Request) {
 
 // taskScopeList returns a task's scope rows (coverage denominator sources).
 func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, as, ok := s.taskWithAssets(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	as := s.m.Assets()
-	if as == nil {
-		writeErr(w, 503, "asset store not enabled")
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
@@ -3244,14 +3231,8 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, as, ok := s.taskWithAssets(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	as := s.m.Assets()
-	if as == nil {
-		writeErr(w, 503, "asset store not enabled")
 		return
 	}
 	var body struct {
@@ -3323,14 +3304,8 @@ func scopeApprovalTarget(ts db.TaskScope) string {
 // taskPathScopeList returns the task's filesystem grant requests and approvals.
 // Approved rows are what artex-runner forwards to the worker's Landlock policy.
 func (s *Server) taskPathScopeList(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, as, ok := s.taskWithAssets(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	as := s.m.Assets()
-	if as == nil {
-		writeErr(w, 503, "asset store not enabled")
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
@@ -3345,14 +3320,8 @@ func (s *Server) taskPathScopeList(w http.ResponseWriter, r *http.Request) {
 // taskPathScopeAdd is the operator's approval: it records (and approves) one
 // extra directory for the task's worker policy.
 func (s *Server) taskPathScopeAdd(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, as, ok := s.taskWithAssets(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	as := s.m.Assets()
-	if as == nil {
-		writeErr(w, 503, "asset store not enabled")
 		return
 	}
 	var body struct {
@@ -3384,14 +3353,8 @@ func (s *Server) taskPathScopeAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) taskPathScopeDelete(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, as, ok := s.taskWithAssets(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	as := s.m.Assets()
-	if as == nil {
-		writeErr(w, 503, "asset store not enabled")
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
@@ -3435,14 +3398,8 @@ func (s *Server) wireTargetDecisions() {
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
+	t, as, ok := s.taskWithAssets(w, r)
 	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	as := s.m.Assets()
-	if as == nil {
-		writeErr(w, 503, "asset store not enabled")
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
@@ -5265,10 +5222,6 @@ var settingsSandboxHealthTimeout = 1500 * time.Millisecond
 // so the UI can show "configured" without echoing the secret back.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.settingsPayloadContext(r.Context()))
-}
-
-func (s *Server) settingsPayload() map[string]any {
-	return s.settingsPayloadContext(context.Background())
 }
 
 func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {

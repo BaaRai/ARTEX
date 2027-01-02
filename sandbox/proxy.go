@@ -265,15 +265,7 @@ func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // direct leg with no token configured refuses every request (fail closed); main
 // sets the token whenever capture is on.
 func (p *EgressProxy) recorderCredential(proxyAuthorization string) (host string, ok bool) {
-	scheme, enc, found := strings.Cut(strings.TrimSpace(proxyAuthorization), " ")
-	if !found || !strings.EqualFold(scheme, "Basic") {
-		return "", false
-	}
-	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
-	if err != nil {
-		return "", false
-	}
-	user, pass, found := strings.Cut(string(dec), ":")
+	user, pass, found := basicProxyAuth(proxyAuthorization)
 	if !found || user != HostOverrideUser {
 		return "", false
 	}
@@ -306,16 +298,20 @@ func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
 	return strings.TrimPrefix(strings.TrimSuffix(raw, "]"), "["), defaultPort, nil
 }
 
-func extractCallToken(proxyAuthorization string) string {
-	scheme, enc, ok := strings.Cut(strings.TrimSpace(proxyAuthorization), " ")
+func basicProxyAuth(header string) (user, pass string, ok bool) {
+	scheme, enc, ok := strings.Cut(strings.TrimSpace(header), " ")
 	if !ok || !strings.EqualFold(scheme, "Basic") {
-		return ""
+		return "", "", false
 	}
 	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
 	if err != nil {
-		return ""
+		return "", "", false
 	}
-	user, pass, ok := strings.Cut(string(dec), ":")
+	return strings.Cut(string(dec), ":")
+}
+
+func extractCallToken(proxyAuthorization string) string {
+	user, pass, ok := basicProxyAuth(proxyAuthorization)
 	if !ok || user != CallTokenUser || !isValidHexToken(pass) {
 		return ""
 	}

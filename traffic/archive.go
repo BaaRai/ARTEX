@@ -419,12 +419,8 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, reqB.inline, nullIfEmpty(reqB.has
 			item.RespHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
 			return imported, err
 		}
-		for _, hash := range []string{reqB.hash, respB.hash} {
-			if hash != "" {
-				if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, hash, item.ID); err != nil {
-					return imported, err
-				}
-			}
+		if err := registerBlobRefs(tx, item.ID, reqB.hash, respB.hash); err != nil {
+			return imported, err
 		}
 		if err := insertArchivedStreamMessages(tx, item.ID, item.StreamMessages); err != nil {
 			return imported, err
@@ -647,10 +643,8 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, exchangeID, m.Seq, m.TS, m.Direction, m.Kind, 
 			payload, nullIfEmpty(m.PayloadBlob), boolInt(m.Truncated)); err != nil {
 			return err
 		}
-		if m.PayloadBlob != "" {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, m.PayloadBlob, exchangeID); err != nil {
-				return err
-			}
+		if err := registerBlobRefs(tx, exchangeID, m.PayloadBlob); err != nil {
+			return err
 		}
 	}
 	return nil

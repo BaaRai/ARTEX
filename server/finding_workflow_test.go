@@ -45,13 +45,13 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pg.SetBool(settingAgentTrafficBinding, false) })
-	if s.settingsPayload()[settingAgentTrafficBinding] != defaultAgentTrafficBinding || !defaultAgentTrafficBinding {
+	if s.settingsPayloadContext(context.Background())[settingAgentTrafficBinding] != defaultAgentTrafficBinding || !defaultAgentTrafficBinding {
 		t.Fatal("missing setting must default on")
 	}
 	if r := request("PUT", "/api/settings", `{"agent_traffic_binding":false}`); r.Code != 200 {
 		t.Fatal(r.Code, r.Body)
 	}
-	if s.settingsPayload()[settingAgentTrafficBinding] != false {
+	if s.settingsPayloadContext(context.Background())[settingAgentTrafficBinding] != false {
 		t.Fatal("a saved off value must win over the default")
 	}
 	handoffTaskID := findingTaskID(t, s, initial.FindingID)

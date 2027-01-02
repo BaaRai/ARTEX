@@ -550,25 +550,17 @@ func accessCookieValueSwaps(cookieName, ownerVal, targetVal string) []AccessCook
 		add(strings.ReplaceAll(oEnc, "+", "%20"), strings.ReplaceAll(tEnc, "+", "%20"))
 	}
 
-	if oDec, err := url.PathUnescape(ownerVal); err == nil && len(strings.TrimSpace(oDec)) >= accessMinCSRFDecodedLen {
-		tDec := ""
-		if targetVal != "" {
-			tDec = targetVal
-			if td, err := url.PathUnescape(targetVal); err == nil && td != "" {
-				tDec = td
+	for _, unescape := range []func(string) (string, error){url.PathUnescape, url.QueryUnescape} {
+		if oDec, err := unescape(ownerVal); err == nil && len(strings.TrimSpace(oDec)) >= accessMinCSRFDecodedLen {
+			tDec := ""
+			if targetVal != "" {
+				tDec = targetVal
+				if td, err := unescape(targetVal); err == nil && td != "" {
+					tDec = td
+				}
 			}
+			add(oDec, tDec)
 		}
-		add(oDec, tDec)
-	}
-	if oDec, err := url.QueryUnescape(ownerVal); err == nil && len(strings.TrimSpace(oDec)) >= accessMinCSRFDecodedLen {
-		tDec := ""
-		if targetVal != "" {
-			tDec = targetVal
-			if td, err := url.QueryUnescape(targetVal); err == nil && td != "" {
-				tDec = td
-			}
-		}
-		add(oDec, tDec)
 	}
 	sortAccessCookieSwaps(out)
 	return out
@@ -2304,100 +2296,21 @@ func RedactBlindAdaptedHead(rawHead []byte, redactedHeaders []string, adapted []
 		return redactHostHeaderValue(raw, redactValue, r)
 	}
 
-	s := string(rawHead)
-	var out strings.Builder
-	out.Grow(len(s))
-	lineIdx := 0
-	inHeaders := true
-	for len(s) > 0 {
-		nl := strings.IndexByte(s, '\n')
-		var line, eol string
-		if nl < 0 {
-			line = s
-			s = ""
-		} else {
-			if nl > 0 && s[nl-1] == '\r' {
-				line = s[:nl-1]
-				eol = "\r\n"
-			} else {
-				line = s[:nl]
-				eol = "\n"
+	return headLineRedactor{
+		hidden: func(name string) bool {
+			_, match := redactSet[strings.ToLower(strings.TrimSpace(name))]
+			return match
+		},
+		value: redactValue,
+		url:   redactURL,
+		host:  redactHost,
+		contentType: func(val string) string {
+			if v == nil {
+				return val
 			}
-			s = s[nl+1:]
-		}
-		if lineIdx == 0 {
-			out.WriteString(redactHeadStartLine(line, redactValue, redactURL, redactHost))
-			out.WriteString(eol)
-			lineIdx++
-			continue
-		}
-		if !inHeaders {
-			out.WriteString(redactValue(line))
-			out.WriteString(eol)
-			continue
-		}
-		if line == "" {
-			inHeaders = false
-			out.WriteString(eol)
-			continue
-		}
-		name, rest, ok := strings.Cut(line, ":")
-		if !ok || strings.TrimSpace(name) == "" {
-			out.WriteString(redactValue(line))
-			out.WriteString(eol)
-			continue
-		}
-		lower := strings.ToLower(strings.TrimSpace(name))
-		if _, match := redactSet[lower]; match {
-			out.WriteString(name)
-			out.WriteString(": ")
-			out.WriteString(vaultRedactedPlaceholder)
-			out.WriteString(eol)
-			continue
-		}
-		wsLen := 0
-		for wsLen < len(rest) && (rest[wsLen] == ' ' || rest[wsLen] == '\t') {
-			wsLen++
-		}
-		out.WriteString(name)
-		out.WriteByte(':')
-		out.WriteString(rest[:wsLen])
-		val := rest[wsLen:]
-		switch lower {
-		case "host":
-			out.WriteString(redactHost(val))
-		case "content-length":
-			if isValidContentLengthValue(val) {
-				out.WriteString(val)
-			} else {
-				out.WriteString(redactValue(val))
-			}
-		case "transfer-encoding", "content-encoding":
-			if isAllowedEncodingHeaderValue(val) {
-				out.WriteString(val)
-			} else {
-				out.WriteString(redactValue(val))
-			}
-		case "connection":
-			if isAllowedConnectionHeaderValue(val) {
-				out.WriteString(val)
-			} else {
-				out.WriteString(redactValue(val))
-			}
-		case "content-type":
-			if v != nil {
-				out.WriteString(redactContentTypeValue(val, redactValue, r))
-			} else {
-				out.WriteString(val)
-			}
-		case "location":
-			out.WriteString(redactURL(val))
-		default:
-			out.WriteString(redactValue(val))
-		}
-		out.WriteString(eol)
-	}
-	return []byte(out.String())
+			return redactContentTypeValue(val, redactValue, r)
+		},
+	}.redact(rawHead)
 }
 
 // ApplyAccessCookieCSRFForBlindRecord builds the blind-recording redaction plan

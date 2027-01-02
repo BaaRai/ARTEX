@@ -673,16 +673,16 @@ func extractPathParams(routePath string) []string {
 
 const maxDecorators = 10 // lines read before a route
 
-func pythonRouteAuthContext(lines []string, idx int) string {
+func decoratorStart(lines []string, idx int) int {
 	start := idx
-	for start > max(0, idx-maxDecorators) {
-		prev := strings.TrimSpace(lines[start-1])
-		if strings.HasPrefix(prev, "@") {
-			start--
-			continue
-		}
-		break
+	for start > max(0, idx-maxDecorators) && strings.HasPrefix(strings.TrimSpace(lines[start-1]), "@") {
+		start--
 	}
+	return start
+}
+
+func pythonRouteAuthContext(lines []string, idx int) string {
+	start := decoratorStart(lines, idx)
 	end := idx
 	for j := idx + 1; j < len(lines) && j <= idx+6; j++ {
 		tr := strings.TrimSpace(lines[j])
@@ -708,15 +708,7 @@ func pythonRouteAuthContext(lines []string, idx int) string {
 }
 
 func javaRouteAuthContext(lines []string, idx int) string {
-	start := idx
-	for start > max(0, idx-maxDecorators) {
-		prev := strings.TrimSpace(lines[start-1])
-		if strings.HasPrefix(prev, "@") {
-			start--
-			continue
-		}
-		break
-	}
+	start := decoratorStart(lines, idx)
 	end := idx
 	for j := idx + 1; j < len(lines) && j <= idx+6; j++ {
 		tr := strings.TrimSpace(lines[j])

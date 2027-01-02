@@ -592,27 +592,20 @@ func (s *Server) queueTaskArchive(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) queueTaskArchiveRestore(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathInt(r, "id")
-	if !ok {
-		writeErr(w, 400, "invalid archive id")
-		return
-	}
-	item, err := s.m.pg.QueueTaskArchiveRestore(id)
-	if err != nil {
-		writeArchiveError(w, err)
-		return
-	}
-	s.notifyTaskArchiveWorker()
-	writeJSON(w, http.StatusAccepted, item)
+	s.queueTaskArchiveOp(w, r, s.m.pg.QueueTaskArchiveRestore)
 }
 
 func (s *Server) queueTaskArchiveDelete(w http.ResponseWriter, r *http.Request) {
+	s.queueTaskArchiveOp(w, r, s.m.pg.QueueTaskArchiveDelete)
+}
+
+func (s *Server) queueTaskArchiveOp(w http.ResponseWriter, r *http.Request, queue func(int64) (*pgdb.TaskArchive, error)) {
 	id, ok := pathInt(r, "id")
 	if !ok {
 		writeErr(w, 400, "invalid archive id")
 		return
 	}
-	item, err := s.m.pg.QueueTaskArchiveDelete(id)
+	item, err := queue(id)
 	if err != nil {
 		writeArchiveError(w, err)
 		return

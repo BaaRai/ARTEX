@@ -199,20 +199,10 @@ RETURNING `+taskTemplateCols, in.Name, nkey, in.Description, in.Goal, in.Categor
 
 // ListTaskTemplates returns the most recently maintained templates first.
 func (d *DB) ListTaskTemplates() ([]*TaskTemplate, error) {
-	rows, err := d.Query(`SELECT ` + taskTemplateCols + ` FROM task_templates ORDER BY updated_at DESC, id DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*TaskTemplate{}
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (*TaskTemplate, error) {
 		t, err := scanTaskTemplate(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, &t)
-	}
-	return out, rows.Err()
+		return &t, err
+	}, `SELECT `+taskTemplateCols+` FROM task_templates ORDER BY updated_at DESC, id DESC`)
 }
 
 // GetTaskTemplate returns nil when id does not exist.

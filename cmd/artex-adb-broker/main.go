@@ -127,6 +127,20 @@ func (b *broker) dialUpstream() (net.Conn, error) {
 	return sandbox.ADBDialSOCKS5(b.proxyAddr, b.endpoint, dialTimeout)
 }
 
+func (b *broker) openUpstream(client net.Conn, req []byte) (net.Conn, bool) {
+	up, err := b.dialUpstream()
+	if err != nil {
+		_ = sandbox.ADBWriteFail(client, "artex-adb-broker: ADB endpoint is unavailable")
+		return nil, false
+	}
+	_ = up.SetDeadline(time.Now().Add(controlTimeout))
+	if err := sandbox.ADBWriteRequest(up, req); err != nil {
+		_ = up.Close()
+		return nil, false
+	}
+	return up, true
+}
+
 func (b *broker) serve(ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
@@ -151,16 +165,11 @@ func (b *broker) handle(client net.Conn) {
 			_ = sandbox.ADBWriteFail(client, "artex-adb-broker: device is not allowed for this task")
 			return
 		}
-		up, err := b.dialUpstream()
-		if err != nil {
-			_ = sandbox.ADBWriteFail(client, "artex-adb-broker: ADB endpoint is unavailable")
+		up, ok := b.openUpstream(client, req)
+		if !ok {
 			return
 		}
 		defer up.Close()
-		_ = up.SetDeadline(time.Now().Add(controlTimeout))
-		if err := sandbox.ADBWriteRequest(up, req); err != nil {
-			return
-		}
 		ackOK, err := sandbox.ADBRelayTransportAck(client, up, tport)
 		if err != nil || !ackOK {
 			return
@@ -236,44 +245,29 @@ func (b *broker) handleForwardCmd(client net.Conn, cmd string) {
 }
 
 func (b *broker) singleShotQuery(client net.Conn, req []byte) {
-	up, err := b.dialUpstream()
-	if err != nil {
-		_ = sandbox.ADBWriteFail(client, "artex-adb-broker: ADB endpoint is unavailable")
+	up, ok := b.openUpstream(client, req)
+	if !ok {
 		return
 	}
 	defer up.Close()
-	_ = up.SetDeadline(time.Now().Add(controlTimeout))
-	if err := sandbox.ADBWriteRequest(up, req); err != nil {
-		return
-	}
 	_, _, _ = sandbox.ADBRelaySmartStatusPayload(client, up)
 }
 
 func (b *broker) waitForDevice(client net.Conn, req []byte) {
-	up, err := b.dialUpstream()
-	if err != nil {
-		_ = sandbox.ADBWriteFail(client, "artex-adb-broker: ADB endpoint is unavailable")
+	up, ok := b.openUpstream(client, req)
+	if !ok {
 		return
 	}
 	defer up.Close()
-	_ = up.SetDeadline(time.Now().Add(controlTimeout))
-	if err := sandbox.ADBWriteRequest(up, req); err != nil {
-		return
-	}
 	_, _, _ = sandbox.ADBRelayWaitForDevice(client, up, sandbox.ADBWaitForDeviceTimeout)
 }
 
 func (b *broker) filteredDevices(client net.Conn, req []byte) {
-	up, err := b.dialUpstream()
-	if err != nil {
-		_ = sandbox.ADBWriteFail(client, "artex-adb-broker: ADB endpoint is unavailable")
+	up, ok := b.openUpstream(client, req)
+	if !ok {
 		return
 	}
 	defer up.Close()
-	_ = up.SetDeadline(time.Now().Add(controlTimeout))
-	if err := sandbox.ADBWriteRequest(up, req); err != nil {
-		return
-	}
 	status, payload, err := sandbox.ADBReadSmartStatusPayload(up)
 	if err != nil {
 		return

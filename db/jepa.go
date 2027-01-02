@@ -102,18 +102,11 @@ func (d *DB) SetJepaSurpriseNode(ctx context.Context, id, nodeID int64) error {
 
 // JepaSurprises returns the ledger of a task, newest first.
 func (d *DB) JepaSurprises(ctx context.Context, taskID int64, limit int) ([]JepaSurprise, error) {
-	rows, err := d.QueryContext(ctx, `SELECT id, created_at, asset_id, actor, endpoint, exchange_id, code, surprise, uncertainty, node_id
-FROM task_jepa_surprises WHERE task_id = $1 ORDER BY id DESC LIMIT $2`, taskID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []JepaSurprise{}
-	for rows.Next() {
+	return queryListContext(ctx, d, func(rows *sql.Rows) (JepaSurprise, error) {
 		var s JepaSurprise
 		var asset, node sql.NullInt64
 		if err := rows.Scan(&s.ID, &s.CreatedAt, &asset, &s.Actor, &s.Endpoint, &s.ExchangeID, &s.Code, &s.Surprise, &s.Uncertainty, &node); err != nil {
-			return nil, err
+			return s, err
 		}
 		if asset.Valid {
 			s.AssetID = &asset.Int64
@@ -121,9 +114,9 @@ FROM task_jepa_surprises WHERE task_id = $1 ORDER BY id DESC LIMIT $2`, taskID, 
 		if node.Valid {
 			s.NodeID = &node.Int64
 		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+		return s, nil
+	}, `SELECT id, created_at, asset_id, actor, endpoint, exchange_id, code, surprise, uncertainty, node_id
+FROM task_jepa_surprises WHERE task_id = $1 ORDER BY id DESC LIMIT $2`, taskID, limit)
 }
 
 // TaskAssetForHost returns the asset the declared scope of a task holds for

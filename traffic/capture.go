@@ -1154,6 +1154,10 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		_ = client.Close()
 		_ = up.Close()
 	})()
+	relayTunnel(client, buf, up, idle)
+}
+
+func relayTunnel(client net.Conn, buf io.Reader, up net.Conn, idle *proxyguard.Idle) {
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
@@ -1300,22 +1304,7 @@ func (t *Traffic) serveUpstreamLeg(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-		return
-	}
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(up, idle.Reader(buf))
-		if hc, ok := up.(interface{ CloseWrite() error }); ok {
-			_ = hc.CloseWrite()
-		}
-	}()
-	_, _ = io.Copy(client, idle.Reader(up))
-	_ = client.Close()
-	_ = up.Close()
-	wg.Wait()
+	relayTunnel(client, buf, up, idle)
 }
 
 // openUpstream opens addr the way the recording proxy leaves this host:

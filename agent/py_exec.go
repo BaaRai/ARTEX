@@ -86,11 +86,7 @@ const pyExecDescription = "Run Python code in a persistent interpreter: variable
 
 // PyExecEnabled reports whether ARTEX_PY_EXEC leaves the tool on.
 func PyExecEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(PyExecEnv))) {
-	case "off", "0", "false", "no":
-		return false
-	}
-	return true
+	return !isFalsy(os.Getenv(PyExecEnv))
 }
 
 type taskLifetimeKey struct{}
@@ -208,7 +204,7 @@ func runPyExec(ctx context.Context, input json.RawMessage, tc *actool.ToolContex
 	if err != nil {
 		return actool.Errorf("Error: " + err.Error()), nil
 	}
-	life, taskID := taskLifetimeFrom(ctx), bashLoopTaskID(ctx)
+	life, taskID := taskLifetimeFrom(ctx), wireTaskID(ctx)
 	if life == nil || taskID == "" {
 		return actool.Errorf("Error: py_exec works only for the worker of a running task; use Bash"), nil
 	}

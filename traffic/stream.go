@@ -559,10 +559,8 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`, id, now.Unix(), host, method, tmpl, display
 VALUES(?,?,?,?,?,NULL,NULL)`, id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead); err != nil {
 		return "", &recordError{"writing body", err}
 	}
-	if reqB.hash != "" {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, reqB.hash, id); err != nil {
-			return "", &recordError{"registering blob reference", err}
-		}
+	if err := registerBlobRefs(tx, id, reqB.hash); err != nil {
+		return "", &recordError{"registering blob reference", err}
 	}
 	if err := writeTrace(tx, id, lines, trace); err != nil {
 		return "", err
@@ -661,11 +659,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, st.id, p.seq, p.ts, p.direction, p.kind, p.eve
 			slog.Error("[traffic] failed to record stream message", "seq", p.seq, "exchange_id", st.id, "err", err)
 			return
 		}
-		if p.body.hash != "" {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, p.body.hash, st.id); err != nil {
-				slog.Error("[traffic] failed to register stream message blob ref", "seq", p.seq, "exchange_id", st.id, "err", err)
-				return
-			}
+		if err := registerBlobRefs(tx, st.id, p.body.hash); err != nil {
+			slog.Error("[traffic] failed to register stream message blob ref", "seq", p.seq, "exchange_id", st.id, "err", err)
+			return
 		}
 	}
 	if meta != nil {

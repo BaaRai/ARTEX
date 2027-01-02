@@ -23,7 +23,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -1664,8 +1663,7 @@ type customToolProxyGuard struct {
 	lookupServer       *Server
 	allowScopedPrivate bool
 	privateEndpoints   map[string]bool
-	mu                 sync.Mutex
-	allowedDialAddrs   map[string]bool
+	dialAddrAllowlist
 }
 
 func newCustomToolProxyGuard(s *Server, allowScopedPrivate bool) *customToolProxyGuard {
@@ -1674,27 +1672,6 @@ func newCustomToolProxyGuard(s *Server, allowScopedPrivate bool) *customToolProx
 		allowScopedPrivate: allowScopedPrivate,
 		privateEndpoints:   parsePrivateModelEndpoints(os.Getenv(CustomToolProxyAllowlistEnv)),
 	}
-}
-
-func (g *customToolProxyGuard) allowDialAddr(addr netip.Addr, port int) {
-	if !addr.IsValid() || port < 1 || port > 65535 {
-		return
-	}
-	key := net.JoinHostPort(addr.Unmap().WithZone("").String(), strconv.Itoa(port))
-	g.mu.Lock()
-	if g.allowedDialAddrs == nil {
-		g.allowedDialAddrs = map[string]bool{}
-	}
-	g.allowedDialAddrs[key] = true
-	g.mu.Unlock()
-}
-
-func (g *customToolProxyGuard) isAllowedDialAddr(addr netip.Addr, port string) bool {
-	key := net.JoinHostPort(addr.Unmap().WithZone("").String(), port)
-	g.mu.Lock()
-	ok := g.allowedDialAddrs[key]
-	g.mu.Unlock()
-	return ok
 }
 
 func (g *customToolProxyGuard) allowConfiguredLiteral(u *url.URL) {

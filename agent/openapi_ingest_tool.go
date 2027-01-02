@@ -321,15 +321,7 @@ func (t *ToolSet) readOpenAPIFile(path string, tc *actool.ToolContext) ([]byte, 
 	if tc != nil {
 		dir = tc.WorkingDir
 	}
-	named, _ := json.Marshal(map[string]string{"path": path})
-	if shared, moved, ok := sharedDirCall(t.workBase, dir, named); ok {
-		var in struct {
-			Path string `json:"path"`
-		}
-		_ = json.Unmarshal(moved, &in)
-		dir, path = shared, in.Path
-	}
-	f, err := openScanOutputInBase(t.workBase, dir, path)
+	f, err := t.openIngestPath(dir, path)
 	if err != nil {
 		return nil, err
 	}

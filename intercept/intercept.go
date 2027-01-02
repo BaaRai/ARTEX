@@ -1225,29 +1225,8 @@ func shellCommandSubjects(toolName string, input []byte) (cmds []string, opaque 
 		if f.Submit {
 			combined.WriteByte('\n')
 		}
-		if len(f.Keys) > 0 {
-			for _, k := range f.Keys {
-				switch strings.ToLower(strings.TrimSpace(k)) {
-				case "space":
-					combined.WriteByte(' ')
-				case "enter", "return":
-					combined.WriteByte('\n')
-				case "ctrl+c", "ctrl+z":
-					if combined.Len() > 0 && combined.String()[combined.Len()-1] != '\n' {
-						combined.WriteByte('\n')
-					}
-				case "ctrl+l", "pageup", "pagedown":
-					// Screen redraw/scroll keys do not edit command text.
-				case "backspace", "bspace":
-					combined.WriteByte(0x08)
-					opaque = true
-				default:
-					// Line-editing, navigation, and EOF/delete keys (including
-					// ctrl+d, which leaves a nonempty Readline buffer intact
-					// instead of separating commands) are opaque.
-					opaque = true
-				}
-			}
+		if writeShellKeys(&combined, f.Keys) {
+			opaque = true
 		}
 		if len(f.Hex) > 0 {
 			decodedHex, editedHex, hexOpaque := decodeShellHexInspect(f.Hex)
@@ -2027,7 +2006,7 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 	if targetKey != "" {
 		var addrs *db.TargetAddresses
 		if allowed {
-			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
+			if addrs, err = i.resolveApprovedNameContext(context.Background(), pendingID); err != nil {
 				// The name does not exist or resolves to a blocked address: the
 				// system closed the row as denied, and that is what the task hears.
 				if !turbo && errors.Is(err, ErrAlreadyDecided) && (errors.Is(err, db.ErrTargetPinEmpty) || errors.Is(err, ErrTargetAddressBlocked)) {
@@ -2065,73 +2044,6 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		i.reportTargetDecision(pendingID, allowed)
 	}
 	return nil
-}
-
-// resolveApprovedName resolves the name of a target request the gate raised by
-// name only, now that a human approved it, and returns the addresses to pin.
-// It returns nil for any other request: those pin the addresses they display.
-// A name the resolver says does not exist has nothing to pin, so no approval
-// can ever complete it: the request is closed as denied by the system, with
-// the lookup error as the reason, instead of holding the waiting call (#1196).
-// Any other lookup failure, such as a timeout, is refused like a request
-// without addresses and the request stays open, so it can be approved again.
-func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses, error) {
-	detail, err := i.db.GetInterceptDetail(pendingID)
-	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
-		return nil, err
-	}
-	t := detail.Audit.Targets[0]
-	if t.Kind != TargetDomain || len(t.ResolvedIPs) != 0 {
-		return nil, nil
-	}
-	if detail.Status != "pending" {
-		return nil, ErrAlreadyDecided
-	}
-	res, err := i.resolve.lookup(context.Background(), t.Host, true)
-	if err != nil && !errors.Is(err, errNoSuchHost) {
-		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
-	}
-	if err != nil {
-		reason := fmt.Sprintf("%s did not resolve on approval (%v), so nothing was pinned",
-			Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, err)
-		settled, err := i.settleTargetRequest(pendingID, "denied", reason)
-		if err != nil {
-			return nil, err
-		}
-		if !settled {
-			// Another decision closed the row first: its reason stands, not ours.
-			return nil, ErrAlreadyDecided
-		}
-		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, db.ErrTargetPinEmpty, reason)
-	}
-	// The addresses meet the asset block rules before anything is pinned, as
-	// the gate matches every address it resolves. One blocked address refuses
-	// the whole approval: a pin never holds a blocked address, and a partial
-	// pin would cover a name that still answers it. A block is final in the
-	// gate (it opens no request), so the request is closed as denied by the
-	// system instead of left open for an approval that can never pin.
-	ref, err := detailScope(detail)
-	if err != nil {
-		return nil, err
-	}
-	rules, err := i.targets.BlockRules(ref)
-	if err != nil {
-		return nil, fmt.Errorf("the asset rules could not be read: %w", err)
-	}
-	ct := &checkedTarget{Target: Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, ips: res.ips}
-	if rule, hit := blockRule(rules, ct); hit {
-		reason := fmt.Sprintf("%s resolved on approval to %s, and an asset rule blocks it, so nothing was pinned. %s",
-			ct.Target, strings.Join(res.ips, ", "), rule.Reason())
-		settled, err := i.settleTargetRequest(pendingID, "denied", reason)
-		if err != nil {
-			return nil, err
-		}
-		if !settled {
-			return nil, ErrAlreadyDecided
-		}
-		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, ErrTargetAddressBlocked, reason)
-	}
-	return &db.TargetAddresses{IPs: res.ips, Resolver: i.resolve.name(), ResolvedAt: res.at}, nil
 }
 
 // detailScope is the scope of a target request row.

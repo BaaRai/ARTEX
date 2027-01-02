@@ -153,26 +153,7 @@ func splitCIDRPort(raw string) (cidrStr string, port int, ok bool, err error) {
 		inside := v[1:closeIdx]
 		rest := v[closeIdx+1:]
 		if strings.HasPrefix(rest, "/") {
-			afterSlash := rest[1:]
-			if strings.Contains(afterSlash, "/") {
-				return "", 0, false, nil
-			}
-			if colon := strings.IndexByte(afterSlash, ':'); colon >= 0 {
-				cidrStr = inside + "/" + afterSlash[:colon]
-				if _, perr := netip.ParsePrefix(cidrStr); perr != nil {
-					return "", 0, false, nil
-				}
-				p, perr := parseScopePort(afterSlash[colon+1:])
-				if perr != nil {
-					return "", 0, true, perr
-				}
-				return cidrStr, p, true, nil
-			}
-			cidrStr = inside + "/" + afterSlash
-			if _, perr := netip.ParsePrefix(cidrStr); perr != nil {
-				return "", 0, false, nil
-			}
-			return cidrStr, 0, true, nil
+			return cidrPortTail(inside, rest[1:])
 		}
 		if strings.Contains(inside, "/") {
 			if _, perr := netip.ParsePrefix(inside); perr != nil {
@@ -192,25 +173,29 @@ func splitCIDRPort(raw string) (cidrStr string, port int, ok bool, err error) {
 		return "", 0, false, nil
 	}
 	slash := strings.IndexByte(v, '/')
-	before, after := v[:slash], v[slash+1:]
-	if strings.Contains(after, "/") {
+	return cidrPortTail(v[:slash], v[slash+1:])
+}
+
+func cidrPortTail(addr, tail string) (cidrStr string, port int, ok bool, err error) {
+	if strings.Contains(tail, "/") {
 		return "", 0, false, nil
 	}
-	if colon := strings.IndexByte(after, ':'); colon >= 0 {
-		cidrStr = before + "/" + after[:colon]
+	if colon := strings.IndexByte(tail, ':'); colon >= 0 {
+		cidrStr = addr + "/" + tail[:colon]
 		if _, perr := netip.ParsePrefix(cidrStr); perr != nil {
 			return "", 0, false, nil
 		}
-		p, perr := parseScopePort(after[colon+1:])
+		p, perr := parseScopePort(tail[colon+1:])
 		if perr != nil {
 			return "", 0, true, perr
 		}
 		return cidrStr, p, true, nil
 	}
-	if _, perr := netip.ParsePrefix(v); perr != nil {
+	cidrStr = addr + "/" + tail
+	if _, perr := netip.ParsePrefix(cidrStr); perr != nil {
 		return "", 0, false, nil
 	}
-	return v, 0, true, nil
+	return cidrStr, 0, true, nil
 }
 
 // splitScopeDomainPort extracts the host and optional numeric port from a

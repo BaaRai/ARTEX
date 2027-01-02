@@ -26,11 +26,7 @@ import (
 const expgraphEnv = "ARTEX_EXPGRAPH"
 
 func expgraphEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(expgraphEnv))) {
-	case "0", "false", "off", "no":
-		return false
-	}
-	return true
+	return !isFalsy(os.Getenv(expgraphEnv))
 }
 
 const (

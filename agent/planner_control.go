@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"os"
-	"strings"
 )
 
 // PlannerCompactViewEnv enables the experimental compact planner context. It
@@ -18,11 +17,7 @@ const PlannerCompactViewEnv = "ARTEX_PLANNER_COMPACT_VIEW"
 const plannerCompactViewLeadSuffix = "\n\n[Compact control-state view]: historical graph lists (recent facts, finished intents, cold digests, related tasks, planning continuations) are omitted from this round. Use graph_overview, list_facts, list_findings, list_planning_continuations or node_detail when you need historical detail."
 
 func plannerCompactViewEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(PlannerCompactViewEnv))) {
-	case "1", "true", "on", "yes":
-		return true
-	}
-	return false
+	return isTruthy(os.Getenv(PlannerCompactViewEnv))
 }
 
 // plannerCompactSystemSuffix is appended to the code-owned tail of the planner

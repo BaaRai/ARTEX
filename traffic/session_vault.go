@@ -1602,7 +1602,7 @@ func redactURLWithRedactors(rawURL string, r vaultRedactors) string {
 	res := u.String()
 	if _, err := url.Parse(res); err != nil {
 		u.RawPath = ""
-		u.RawQuery = sanitizeURLQuery(u.RawQuery)
+		u.RawQuery = percentEncodeUnsafe(u.RawQuery, isSafeQueryChar)
 		u.RawFragment = ""
 		res = u.String()
 	}
@@ -1681,7 +1681,7 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 					if dec, err := url.PathUnescape(chunk); err == nil {
 						if r := redactPlainTextWith(dec, fullRepl); r != dec {
 							segChanged = true
-							return escapePathTokenPreservingPlaceholder(r)
+							return escapeTokenPreservingPlaceholder(r, url.PathEscape)
 						}
 					}
 					return chunk
@@ -1706,7 +1706,7 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 			p1 = restoreLeadingSlash(p1)
 			dec1 = restoreLeadingSlash(dec1)
 			u.Path = dec1
-			u.RawPath = sanitizeURLPath(p1)
+			u.RawPath = percentEncodeUnsafe(p1, isSafePathChar)
 			return
 		}
 		dec2 = restoreLeadingSlash(dec2)
@@ -1727,7 +1727,7 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 			}
 			if dec, err := url.PathUnescape(seg); err == nil {
 				if r := redactPlainTextWith(dec, fullRepl); r != dec {
-					segs[i] = escapePathTokenPreservingPlaceholder(r)
+					segs[i] = escapeTokenPreservingPlaceholder(r, url.PathEscape)
 					changed = true
 				}
 			}
@@ -1736,7 +1736,7 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 			joined := restoreLeadingSlash(strings.Join(segs, "/"))
 			if d, err := url.PathUnescape(joined); err == nil {
 				u.Path = d
-				u.RawPath = sanitizeURLPath(joined)
+				u.RawPath = percentEncodeUnsafe(joined, isSafePathChar)
 				return
 			}
 		}
@@ -1748,7 +1748,7 @@ func redactURLPath(u *url.URL, pathRepl, fullRepl *strings.Replacer) {
 	u.RawPath = ""
 }
 
-func escapePathTokenPreservingPlaceholder(s string) string {
+func escapeTokenPreservingPlaceholder(s string, escape func(string) string) string {
 	const encodedPlaceholder = "%5Bhidden%5D"
 	if s == vaultRedactedPlaceholder {
 		return encodedPlaceholder
@@ -1756,27 +1756,13 @@ func escapePathTokenPreservingPlaceholder(s string) string {
 	parts := strings.Split(s, vaultRedactedPlaceholder)
 	for i, p := range parts {
 		if p != "" {
-			parts[i] = url.PathEscape(p)
+			parts[i] = escape(p)
 		}
 	}
 	return strings.Join(parts, encodedPlaceholder)
 }
 
-func escapeQueryTokenPreservingPlaceholder(s string) string {
-	const encodedPlaceholder = "%5Bhidden%5D"
-	if s == vaultRedactedPlaceholder {
-		return encodedPlaceholder
-	}
-	parts := strings.Split(s, vaultRedactedPlaceholder)
-	for i, p := range parts {
-		if p != "" {
-			parts[i] = url.QueryEscape(p)
-		}
-	}
-	return strings.Join(parts, encodedPlaceholder)
-}
-
-func sanitizeURLPath(raw string) string {
+func percentEncodeUnsafe(raw string, safe func(byte) bool) string {
 	const upperHex = "0123456789ABCDEF"
 	var b strings.Builder
 	b.Grow(len(raw) + 16)
@@ -1787,7 +1773,7 @@ func sanitizeURLPath(raw string) string {
 			i += 2
 			continue
 		}
-		if isSafePathChar(c) {
+		if safe(c) {
 			b.WriteByte(c)
 			continue
 		}
@@ -1807,28 +1793,6 @@ func isSafePathChar(c byte) bool {
 		return true
 	}
 	return false
-}
-
-func sanitizeURLQuery(raw string) string {
-	const upperHex = "0123456789ABCDEF"
-	var b strings.Builder
-	b.Grow(len(raw) + 16)
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c == '%' && i+2 < len(raw) && isHexDigit(raw[i+1]) && isHexDigit(raw[i+2]) {
-			b.WriteString(raw[i : i+3])
-			i += 2
-			continue
-		}
-		if isSafeQueryChar(c) {
-			b.WriteByte(c)
-			continue
-		}
-		b.WriteByte('%')
-		b.WriteByte(upperHex[c>>4])
-		b.WriteByte(upperHex[c&0x0f])
-	}
-	return b.String()
 }
 
 func isSafeQueryChar(c byte) bool {
@@ -1988,13 +1952,13 @@ func redactURLQueryPasses(cur string, queryRepl, fullRepl *strings.Replacer) (st
 			if dec, err := url.QueryUnescape(chunk); err == nil {
 				if red := redactPlainTextWith(dec, fullRepl); red != dec {
 					pairChanged = true
-					return escapeQueryTokenPreservingPlaceholder(red)
+					return escapeTokenPreservingPlaceholder(red, url.QueryEscape)
 				}
 				return chunk
 			}
 			if red := redactPlainTextWith(chunk, fullRepl); red != chunk {
 				pairChanged = true
-				return escapeQueryTokenPreservingPlaceholder(red)
+				return escapeTokenPreservingPlaceholder(red, url.QueryEscape)
 			}
 			return chunk
 		})
@@ -2082,7 +2046,7 @@ func redactURLQuery(rawQuery string, r vaultRedactors) string {
 	if !changed {
 		return rawQuery
 	}
-	return sanitizeURLQuery(cur)
+	return percentEncodeUnsafe(cur, isSafeQueryChar)
 }
 
 func redactURLFragment(u *url.URL, fullRepl *strings.Replacer) {
@@ -2123,13 +2087,26 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 	redactValue := func(s string) string {
 		return redactPlainTextWith(s, r.repl)
 	}
-	redactURL := func(raw string) string {
-		return redactURLWithRedactors(raw, r)
-	}
-	redactHost := func(raw string) string {
-		return redactHostHeaderValue(raw, redactValue, r)
-	}
+	return headLineRedactor{
+		hidden: func(name string) bool { return isRedactedHeadHeader(name, r.knownTokens) },
+		value:  redactValue,
+		url:    func(raw string) string { return redactURLWithRedactors(raw, r) },
+		host:   func(raw string) string { return redactHostHeaderValue(raw, redactValue, r) },
+		contentType: func(val string) string {
+			return redactContentTypeValue(val, redactValue, r)
+		},
+	}.redact(rawHead)
+}
 
+type headLineRedactor struct {
+	hidden      func(name string) bool
+	value       func(string) string
+	url         func(string) string
+	host        func(string) string
+	contentType func(string) string
+}
+
+func (h headLineRedactor) redact(rawHead []byte) []byte {
 	s := string(rawHead)
 	var out strings.Builder
 	out.Grow(len(s))
@@ -2152,13 +2129,13 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 			s = s[nl+1:]
 		}
 		if lineIdx == 0 {
-			out.WriteString(redactHeadStartLine(line, redactValue, redactURL, redactHost))
+			out.WriteString(redactHeadStartLine(line, h.value, h.url, h.host))
 			out.WriteString(eol)
 			lineIdx++
 			continue
 		}
 		if !inHeaders {
-			out.WriteString(redactValue(line))
+			out.WriteString(h.value(line))
 			out.WriteString(eol)
 			continue
 		}
@@ -2169,11 +2146,11 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 		}
 		name, rest, ok := strings.Cut(line, ":")
 		if !ok || strings.TrimSpace(name) == "" {
-			out.WriteString(redactValue(line))
+			out.WriteString(h.value(line))
 			out.WriteString(eol)
 			continue
 		}
-		if isRedactedHeadHeader(name, r.knownTokens) {
+		if h.hidden(name) {
 			out.WriteString(name)
 			out.WriteString(": ")
 			out.WriteString(vaultRedactedPlaceholder)
@@ -2192,31 +2169,31 @@ func (v *SessionVault) RedactHead(rawHead []byte) []byte {
 		val := rest[wsLen:]
 		switch lower {
 		case "host":
-			out.WriteString(redactHost(val))
+			out.WriteString(h.host(val))
 		case "content-length":
 			if isValidContentLengthValue(val) {
 				out.WriteString(val)
 			} else {
-				out.WriteString(redactValue(val))
+				out.WriteString(h.value(val))
 			}
 		case "transfer-encoding", "content-encoding":
 			if isAllowedEncodingHeaderValue(val) {
 				out.WriteString(val)
 			} else {
-				out.WriteString(redactValue(val))
+				out.WriteString(h.value(val))
 			}
 		case "connection":
 			if isAllowedConnectionHeaderValue(val) {
 				out.WriteString(val)
 			} else {
-				out.WriteString(redactValue(val))
+				out.WriteString(h.value(val))
 			}
 		case "content-type":
-			out.WriteString(redactContentTypeValue(val, redactValue, r))
+			out.WriteString(h.contentType(val))
 		case "location":
-			out.WriteString(redactURL(val))
+			out.WriteString(h.url(val))
 		default:
-			out.WriteString(redactValue(val))
+			out.WriteString(h.value(val))
 		}
 		out.WriteString(eol)
 	}

@@ -1028,14 +1028,23 @@ func (t *Traffic) spillTrace(lines []rewrite.TraceLine) []storedBody {
 	return out
 }
 
+func registerBlobRefs(tx *sql.Tx, exchangeID string, hashes ...string) error {
+	for _, h := range hashes {
+		if h == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, exchangeID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // writeTrace inserts an exchange's trace rows and the blob references of their
 // spilled values, inside the exchange's transaction.
 func writeTrace(tx *sql.Tx, id string, lines []rewrite.TraceLine, trace []storedBody) error {
 	for _, b := range trace {
-		if b.hash == "" {
-			continue
-		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, b.hash, id); err != nil {
+		if err := registerBlobRefs(tx, id, b.hash); err != nil {
 			return &recordError{"registering blob reference", err}
 		}
 	}

@@ -101,15 +101,7 @@ func NewPanelDialProxy(policy *EgressPolicy, token string) (*EgressProxy, error)
 }
 
 func verifyPanelDialAuth(header, wantToken string) bool {
-	scheme, enc, ok := strings.Cut(strings.TrimSpace(header), " ")
-	if !ok || !strings.EqualFold(scheme, "Basic") {
-		return false
-	}
-	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
-	if err != nil {
-		return false
-	}
-	user, pass, ok := strings.Cut(string(dec), ":")
+	user, pass, ok := basicProxyAuth(header)
 	if !ok {
 		return false
 	}

@@ -39,9 +39,9 @@ import (
 func configFileOrAbbreviatedOptionMutating(prog string, rest []callWord) bool {
 	switch prog {
 	case "curl", "curlie":
-		return curlConfigOrAbbreviatedOptionMutating(rest)
+		return optionWalkMutating(rest, curlOptionStep)
 	case "wget", "wget2":
-		return wgetConfigOrAbbreviatedOptionMutating(rest)
+		return optionWalkMutating(rest, wgetOptionStep)
 	}
 	return false
 }
@@ -251,7 +251,7 @@ func valueOptionNext(rest []callWord, i int) []int {
 	}
 }
 
-func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
+func optionWalkMutating(rest []callWord, step func([]callWord, int) (bool, []int)) bool {
 	visited := make(map[int]bool)
 	stack := []int{0}
 	for len(stack) > 0 {
@@ -261,7 +261,7 @@ func curlConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
 			continue
 		}
 		visited[i] = true
-		mutating, next := curlOptionStep(rest, i)
+		mutating, next := step(rest, i)
 		if mutating {
 			return true
 		}
@@ -376,25 +376,6 @@ func curlOptionStep(rest []callWord, i int) (bool, []int) {
 // (-qe, -de, -xe) are wgetOptions.shortFlags in target_command.go. A
 // value-taking option ends the bundle: in -Oe the e is the output file
 // name.
-
-func wgetConfigOrAbbreviatedOptionMutating(rest []callWord) bool {
-	visited := make(map[int]bool)
-	stack := []int{0}
-	for len(stack) > 0 {
-		i := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if i >= len(rest) || visited[i] {
-			continue
-		}
-		visited[i] = true
-		mutating, next := wgetOptionStep(rest, i)
-		if mutating {
-			return true
-		}
-		stack = append(stack, next...)
-	}
-	return false
-}
 
 // wgetOptionStep decides the word at position i in a wget argument list:
 // whether it is itself a mutating option, and the positions the scan

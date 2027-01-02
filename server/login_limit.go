@@ -428,6 +428,11 @@ func (l *loginLimiter) reset(ip string) {
 	if e == nil {
 		return
 	}
+	l.unlinkEntryLocked(e)
+	delete(l.entries, key)
+}
+
+func (l *loginLimiter) unlinkEntryLocked(e *loginEntry) {
 	l.removeWaiterLocked(e)
 	if e.inUnblocked {
 		heap.Remove(&l.unblocked, e.unblockedIdx)
@@ -435,7 +440,6 @@ func (l *loginLimiter) reset(ip string) {
 	if e.inBlocked {
 		heap.Remove(&l.blocked, e.blockedIdx)
 	}
-	delete(l.entries, key)
 }
 
 // sweep drops entries idle for loginMaxBlock, at most once per loginSweepEvery.
@@ -457,13 +461,7 @@ func (l *loginLimiter) sweep(now time.Time) {
 	}
 	for ip, e := range l.entries {
 		if now.Sub(e.lastSeen) >= loginMaxBlock {
-			l.removeWaiterLocked(e)
-			if e.inUnblocked {
-				heap.Remove(&l.unblocked, e.unblockedIdx)
-			}
-			if e.inBlocked {
-				heap.Remove(&l.blocked, e.blockedIdx)
-			}
+			l.unlinkEntryLocked(e)
 			delete(l.entries, ip)
 		}
 	}
@@ -512,13 +510,7 @@ func (l *loginLimiter) evictOldest() {
 	}
 	if oldest != "" {
 		if e := l.entries[oldest]; e != nil {
-			l.removeWaiterLocked(e)
-			if e.inUnblocked {
-				heap.Remove(&l.unblocked, e.unblockedIdx)
-			}
-			if e.inBlocked {
-				heap.Remove(&l.blocked, e.blockedIdx)
-			}
+			l.unlinkEntryLocked(e)
 		}
 		delete(l.entries, oldest)
 	}

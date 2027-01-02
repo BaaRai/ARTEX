@@ -140,26 +140,8 @@ func shellSendEffective(f declaredInput) (rendered string, opaque bool) {
 	if f.Submit {
 		buf.WriteByte('\n')
 	}
-	for _, k := range f.Keys {
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "space":
-			buf.WriteByte(' ')
-		case "enter", "return":
-			buf.WriteByte('\n')
-		case "ctrl+c", "ctrl+z":
-			if buf.Len() > 0 && buf.String()[buf.Len()-1] != '\n' {
-				buf.WriteByte('\n')
-			}
-		case "ctrl+l", "pageup", "pagedown":
-			// Screen redraw/scroll does not alter the typed line.
-		case "backspace", "bspace":
-			buf.WriteByte(0x08)
-			opaque = true
-		default:
-			// Editing, navigation, and ctrl+d (which leaves a nonempty
-			// Readline buffer intact rather than splitting commands) are opaque.
-			opaque = true
-		}
+	if writeShellKeys(&buf, f.Keys) {
+		opaque = true
 	}
 	if len(f.Hex) > 0 {
 		decodedHex, _, hexOpaque := decodeShellHexInspect(f.Hex)
@@ -177,6 +159,32 @@ func shellSendEffective(f declaredInput) (rendered string, opaque bool) {
 		buf.WriteString(normalizeTerminalCR(f.Paste))
 	}
 	return buf.String(), opaque
+}
+
+func writeShellKeys(buf *strings.Builder, keys []string) (opaque bool) {
+	for _, k := range keys {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "space":
+			buf.WriteByte(' ')
+		case "enter", "return":
+			buf.WriteByte('\n')
+		case "ctrl+c", "ctrl+z":
+			if buf.Len() > 0 && buf.String()[buf.Len()-1] != '\n' {
+				buf.WriteByte('\n')
+			}
+		case "ctrl+l", "pageup", "pagedown":
+			// Screen redraw/scroll keys do not edit command text.
+		case "backspace", "bspace":
+			buf.WriteByte(0x08)
+			opaque = true
+		default:
+			// Line-editing, navigation, and EOF/delete keys (including
+			// ctrl+d, which leaves a nonempty Readline buffer intact
+			// instead of separating commands) are opaque.
+			opaque = true
+		}
+	}
+	return opaque
 }
 
 // EffectiveCommand derives the canonical command or code string that a tool

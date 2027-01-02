@@ -214,19 +214,8 @@ func (s *Server) seedInitialOperatorScope(t *Task, goal string, hasCompanyScope 
 	if err != nil || taskID <= 0 {
 		return
 	}
-	var appScopes map[string]bool
-	androidTask := strings.EqualFold(t.CoverageProfile, "android_apk")
-	if rows, err := as.ListTaskScope(taskID); err == nil {
-		for _, row := range rows {
-			if row.Kind == "app" && strings.TrimSpace(row.Value) != "" {
-				if appScopes == nil {
-					appScopes = map[string]bool{}
-				}
-				appScopes[strings.ToLower(strings.TrimSpace(row.Value))] = true
-				androidTask = true
-			}
-		}
-	}
+	appScopes := taskAppScopes(as, taskID)
+	androidTask := strings.EqualFold(t.CoverageProfile, "android_apk") || len(appScopes) > 0
 	kind, value, targetURL, ok := parseInitialGoalTarget(goal, appScopes, androidTask)
 	if !ok {
 		return
@@ -247,4 +236,19 @@ func (s *Server) seedInitialOperatorScope(t *Task, goal string, hasCompanyScope 
 	if seeded {
 		log.Printf("[seed] task %s: initial operator scope seeded (%s=%s)", t.ID, kind, value)
 	}
+}
+
+func taskAppScopes(as *db.AssetStore, taskID int64) map[string]bool {
+	var appScopes map[string]bool
+	if rows, err := as.ListTaskScope(taskID); err == nil {
+		for _, row := range rows {
+			if row.Kind == "app" && strings.TrimSpace(row.Value) != "" {
+				if appScopes == nil {
+					appScopes = map[string]bool{}
+				}
+				appScopes[strings.ToLower(strings.TrimSpace(row.Value))] = true
+			}
+		}
+	}
+	return appScopes
 }

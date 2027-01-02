@@ -585,24 +585,11 @@ func (s *AssetStore) queryPathScope(ctx context.Context, q string, taskID int64)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var rows *sql.Rows
-	var err error
+	var from contextQuerier = s.db
 	if s.tx != nil {
-		rows, err = s.tx.QueryContext(ctx, q, taskID)
-	} else {
-		rows, err = s.db.QueryContext(ctx, q, taskID)
+		from = s.tx
 	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []TaskPathScope{}
-	for rows.Next() {
-		ts, err := scanTaskPathScope(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, ts)
-	}
-	return out, rows.Err()
+	return queryListContext(ctx, from, func(rows *sql.Rows) (TaskPathScope, error) {
+		return scanTaskPathScope(rows)
+	}, q, taskID)
 }

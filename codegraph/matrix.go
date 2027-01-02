@@ -708,7 +708,7 @@ func (x *matrixFile) pathIn(i int, path string) int {
 		if x.lang == "python" && x.kind(at+1) == '=' { // path="/x"
 			at += 2
 		}
-		s := x.string(at)
+		s := x.quoted(at)
 		if s == "" && (n > 0 || x.kind(at) != tokQuote || !strings.HasSuffix(path, "/")) {
 			continue
 		}

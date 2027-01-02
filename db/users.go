@@ -205,21 +205,8 @@ func (d *DB) DisableUser(id int64) (ok bool, err error) {
 	// Lock every enabled break-glass row, so two concurrent calls cannot each
 	// disable one of the last two: the second one waits and then no longer
 	// sees the row the first one disabled.
-	rows, err := tx.Query(`SELECT id FROM users WHERE is_break_glass AND disabled_at IS NULL ORDER BY id FOR UPDATE`)
+	enabledBreakGlass, err := queryList(tx, scanInt64, `SELECT id FROM users WHERE is_break_glass AND disabled_at IS NULL ORDER BY id FOR UPDATE`)
 	if err != nil {
-		return false, err
-	}
-	var enabledBreakGlass []int64
-	for rows.Next() {
-		var bid int64
-		if err := rows.Scan(&bid); err != nil {
-			rows.Close()
-			return false, err
-		}
-		enabledBreakGlass = append(enabledBreakGlass, bid)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return false, err
 	}
 	if len(enabledBreakGlass) == 1 && enabledBreakGlass[0] == id {

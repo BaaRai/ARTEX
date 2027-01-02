@@ -549,11 +549,7 @@ func IsRunDirName(name string) bool {
 const CachePrefixEnv = "ARTEX_CACHE_PREFIX"
 
 func cachePrefixEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(CachePrefixEnv))) {
-	case "0", "false", "off", "no":
-		return false
-	}
-	return true
+	return !isFalsy(os.Getenv(CachePrefixEnv))
 }
 
 // Apply the resource warning after tool resolution. Stored templates take

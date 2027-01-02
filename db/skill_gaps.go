@@ -1,6 +1,9 @@
 package db
 
-import "context"
+import (
+	"context"
+	"database/sql"
+)
 
 // SkillGap is one skill the agent asked for but the platform did not provide,
 // aggregated by skill, agent, and task category. A miss row is written when the
@@ -22,7 +25,11 @@ func (d *DB) SkillGaps(ctx context.Context, limit int) ([]SkillGap, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := d.QueryContext(ctx, `
+	return queryListContext(ctx, d, func(rows *sql.Rows) (SkillGap, error) {
+		var g SkillGap
+		err := rows.Scan(&g.Skill, &g.AgentKey, &g.CategoryID, &g.Misses, &g.Hits, &g.LastSeen)
+		return g, err
+	}, `
 		SELECT su.skill,
 		       COALESCE(su.agent_key,''),
 		       COALESCE(t.category_id,0),
@@ -35,17 +42,4 @@ func (d *DB) SkillGaps(ctx context.Context, limit int) ([]SkillGap, error) {
 		HAVING COUNT(*) FILTER (WHERE NOT su.found) > 0
 		ORDER BY misses DESC, 6 DESC, 1
 		LIMIT $1`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []SkillGap{}
-	for rows.Next() {
-		var g SkillGap
-		if err := rows.Scan(&g.Skill, &g.AgentKey, &g.CategoryID, &g.Misses, &g.Hits, &g.LastSeen); err != nil {
-			return nil, err
-		}
-		out = append(out, g)
-	}
-	return out, rows.Err()
 }

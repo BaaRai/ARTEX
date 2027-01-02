@@ -582,6 +582,19 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (b *KubernetesBackend) scopeHash(domains, cidrs []string, deny []DenyRule, captureOn bool, captureToken string) string {
+	rawScope := scopeFingerprint(domains, cidrs, deny)
+	if captureOn {
+		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
+	}
+	// Pods of another level lose the shared volume. Only a set level is added,
+	// so the pods of installations without one keep their hash.
+	if b.cfg.SELinuxLevel != "" {
+		rawScope += "|selinux=" + b.cfg.SELinuxLevel
+	}
+	return sha256Hex(rawScope)
+}
+
 // kubeTaskHash keys a task's objects: 128 bits, short enough for names and labels.
 func kubeTaskHash(taskID string) string { return sha256Hex(taskID)[:32] }
 
@@ -1533,16 +1546,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 			captureToken = ""
 		}
 	}
-	rawScope := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
-	if captureOn {
-		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
-	}
-	// Pods of another level lose the shared volume. Only a set level is added,
-	// so the pods of installations without one keep their hash.
-	if b.cfg.SELinuxLevel != "" {
-		rawScope += "|selinux=" + b.cfg.SELinuxLevel
-	}
-	sh := sha256Hex(rawScope)
+	sh := b.scopeHash(scopeDomains, scopeCIDRs, denyRules, captureOn, captureToken)
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID, kubeWorkerMemory{})
 	workerOK := false
 	if err == nil {
@@ -1657,14 +1661,7 @@ func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string,
 	if captureOn {
 		captureToken = state.token
 	}
-	rawScope := scopeFingerprint(req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
-	if captureOn {
-		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
-	}
-	if b.cfg.SELinuxLevel != "" {
-		rawScope += "|selinux=" + b.cfg.SELinuxLevel
-	}
-	sh := sha256Hex(rawScope)
+	sh := b.scopeHash(req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, captureOn, captureToken)
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID, kubeWorkerMemory{})
 	if err != nil {
 		return EgressDialResponse{}, err

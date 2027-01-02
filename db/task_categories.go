@@ -84,25 +84,15 @@ FROM inserted`, name, nkey))
 }
 
 func (d *DB) ListTaskCategories() ([]*TaskCategory, error) {
-	rows, err := d.Query(`
-SELECT ` + taskCategoryCols + `
+	return queryList(d, func(rows *sql.Rows) (*TaskCategory, error) {
+		category, err := scanTaskCategory(rows)
+		return &category, err
+	}, `
+SELECT `+taskCategoryCols+`
 FROM task_categories category
 LEFT JOIN tasks task ON task.category_id=category.id
 GROUP BY category.id
 ORDER BY category.name, category.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	categories := []*TaskCategory{}
-	for rows.Next() {
-		category, err := scanTaskCategory(rows)
-		if err != nil {
-			return nil, err
-		}
-		categories = append(categories, &category)
-	}
-	return categories, rows.Err()
 }
 
 func (d *DB) GetTaskCategory(id int64) (*TaskCategory, error) {
@@ -241,24 +231,11 @@ func (d *DB) SetTasksCategory(taskIDs []int64, categoryID *int64) ([]int64, *Tas
 			return nil, nil, ErrTaskCategoryNotFound
 		}
 	}
-	rows, err := tx.Query(`
+	updated, err := queryList(tx, scanInt64, `
 UPDATE tasks SET category_id=$2
 WHERE id=ANY($1::bigint[]) AND deleted_at IS NULL
 RETURNING id`, taskIDs, categoryID)
 	if err != nil {
-		return nil, nil, err
-	}
-	updated := make([]int64, 0, len(taskIDs))
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, nil, err
-		}
-		updated = append(updated, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
 

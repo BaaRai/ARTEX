@@ -467,27 +467,10 @@ func (m *splitMerge) finish(dst *Surface) {
 				CallersTruncated:    cur.callersCut,
 				StringArgsTruncated: cur.argsCut,
 			}
-			for v, n := range cur.args {
-				anchor.StringArgs = append(anchor.StringArgs, StringCount{Value: v, Count: n})
-			}
-			sort.Slice(anchor.StringArgs, func(x, y int) bool {
-				if anchor.StringArgs[x].Count != anchor.StringArgs[y].Count {
-					return anchor.StringArgs[x].Count > anchor.StringArgs[y].Count
-				}
-				return anchor.StringArgs[x].Value < anchor.StringArgs[y].Value
-			})
-			if len(anchor.StringArgs) > maxAnchorStringArgs {
-				anchor.StringArgs = anchor.StringArgs[:maxAnchorStringArgs]
-				anchor.StringArgsTruncated = true
-			}
+			anchor.setStringArgs(cur.args)
 			ca.Anchors = append(ca.Anchors, anchor)
 		}
-		sort.Slice(ca.Anchors, func(x, y int) bool {
-			if ca.Anchors[x].RiskArea != ca.Anchors[y].RiskArea {
-				return ca.Anchors[x].RiskArea < ca.Anchors[y].RiskArea
-			}
-			return ca.Anchors[x].API < ca.Anchors[y].API
-		})
+		sortCodeAnchors(ca.Anchors)
 		dst.CodeAnchors = ca
 	}
 	// Last, once every list of the merged document has been cut to its cap.

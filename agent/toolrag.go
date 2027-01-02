@@ -192,11 +192,7 @@ func toolRAGKeep(deferred []string) map[string]bool {
 }
 
 func toolRAGEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(toolRAGEnv))) {
-	case "1", "true", "on", "yes":
-		return true
-	}
-	return false
+	return isTruthy(os.Getenv(toolRAGEnv))
 }
 
 // applyToolRAG is the AugmentTools hook. Off unless ARTEX_TOOL_RAG is enabled.

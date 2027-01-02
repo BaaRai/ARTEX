@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -65,29 +66,23 @@ func (d *DB) dreamerBatches(ctx context.Context, taskID, before int64, limit int
 	if taskID <= 0 || before < 0 || limit < 1 || limit > 20 {
 		return nil, false, errors.New("invalid Dreamer page")
 	}
-	rows, err := d.QueryContext(ctx, `SELECT id,task_id,payload,created_at,array_to_json(record_ids) FROM task_dreamer_batches
+	out, err := queryListContext(ctx, d, func(rows *sql.Rows) (DreamerBatch, error) {
+		var b DreamerBatch
+		var ids []byte
+		if err := rows.Scan(&b.ID, &b.TaskID, &b.Payload, &b.CreatedAt, &ids); err != nil {
+			return b, err
+		}
+		if len(ids) > 0 {
+			if err := json.Unmarshal(ids, &b.RecordIDs); err != nil {
+				return b, err
+			}
+		}
+		return b, nil
+	}, `SELECT id,task_id,payload,created_at,array_to_json(record_ids) FROM task_dreamer_batches
 WHERE task_id=$1 AND ($2::bigint=0 OR id<$2)
 AND (NOT $4 OR payload->'proposals'->0 IS NOT NULL)
 ORDER BY id DESC LIMIT $3`, taskID, before, limit+1, candidatesOnly)
 	if err != nil {
-		return nil, false, err
-	}
-	defer rows.Close()
-	out := []DreamerBatch{}
-	for rows.Next() {
-		var b DreamerBatch
-		var ids []byte
-		if err := rows.Scan(&b.ID, &b.TaskID, &b.Payload, &b.CreatedAt, &ids); err != nil {
-			return nil, false, err
-		}
-		if len(ids) > 0 {
-			if err := json.Unmarshal(ids, &b.RecordIDs); err != nil {
-				return nil, false, err
-			}
-		}
-		out = append(out, b)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
 	more := len(out) > limit

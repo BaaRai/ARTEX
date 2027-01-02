@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -22,11 +23,7 @@ import (
 const WorkerFullOverviewEnv = "ARTEX_WORKER_FULL_OVERVIEW"
 
 func workerFullOverviewEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(WorkerFullOverviewEnv))) {
-	case "1", "true", "on", "yes":
-		return true
-	}
-	return false
+	return isTruthy(os.Getenv(WorkerFullOverviewEnv))
 }
 
 const (
@@ -105,7 +102,7 @@ func (t *ToolSet) extractIntentHostsFromNode(intent *db.Node) []string {
 			if strings.Contains(tok, "://") {
 				if u, err := url.Parse(tok); err == nil && u.Hostname() != "" {
 					h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-					if !containsStr(hosts, h) {
+					if !slices.Contains(hosts, h) {
 						hosts = append(hosts, h)
 					}
 				}
@@ -113,15 +110,6 @@ func (t *ToolSet) extractIntentHostsFromNode(intent *db.Node) []string {
 		}
 	}
 	return hosts
-}
-
-func containsStr(slice []string, want string) bool {
-	for _, s := range slice {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }
 
 func hostMatchesText(hosts []string, text string) bool {
@@ -154,7 +142,7 @@ func hostsOverlap(a, b []string) bool {
 		return false
 	}
 	for _, h := range a {
-		if h != "" && containsStr(b, h) {
+		if h != "" && slices.Contains(b, h) {
 			return true
 		}
 	}

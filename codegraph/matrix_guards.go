@@ -263,7 +263,7 @@ func (m *matrixBuild) file(path string) *matrixFile {
 				x.passed[x.word(i)] = append(x.passed[x.word(i)], i)
 			}
 			if x.js && x.word(i) == "require" && next == '(' {
-				name := "require " + x.string(i+2)
+				name := "require " + x.quoted(i+2)
 				x.passed[name] = append(x.passed[name], i)
 			}
 		}
@@ -309,14 +309,6 @@ func (x *matrixFile) rootBefore(i int) string {
 		return ""
 	}
 	return x.nameText(start, i-1)
-}
-
-// string returns the text of the literal that starts at i, "" when none does.
-func (x *matrixFile) string(i int) string {
-	if x.kind(i) != tokQuote || x.kind(i+1) != tokQuote {
-		return ""
-	}
-	return x.f.Content[x.t[i].end:x.t[i+1].start]
 }
 
 func (x *matrixFile) tokenAt(offset int) int {
@@ -469,7 +461,7 @@ func (m *matrixBuild) context(x *matrixFile, i int, what, path string, depth int
 			name := strings.ToLower(x.word(l))
 			if x.lang == "php" && x.opens(l) >= 0 {
 				if name == "prefix" && n < at { // Route::prefix("admin")->group(...)
-					g.mount += "/" + strings.Trim(x.string(x.opens(l)+1), "/")
+					g.mount += "/" + strings.Trim(x.quoted(x.opens(l)+1), "/")
 				} else if name == "withoutmiddleware" {
 					off.merge(m.arguments(x, x.opens(l)))
 				} else if name == "can" { // Route::put(...)->can("update", "post")
@@ -511,7 +503,7 @@ func (m *matrixBuild) groupPath(x *matrixFile, links []int) string {
 	}
 	for _, l := range links {
 		if open := x.opens(l); open >= 0 && x.word(l) == "MapGroup" {
-			out += "/" + strings.Trim(x.string(open+1), "/")
+			out += "/" + strings.Trim(x.quoted(open+1), "/")
 		}
 	}
 	return out
@@ -579,14 +571,14 @@ func (x *matrixFile) prefix(open int) string {
 	}
 	switch x.lang {
 	case "go", "javascript", "typescript":
-		if s := x.string(open + 1); strings.HasPrefix(s, "/") {
+		if s := x.quoted(open + 1); strings.HasPrefix(s, "/") {
 			return strings.TrimRight(s, "/*")
 		}
 		if x.js && x.word(open-1) == "register" { // fastify.register(plugin, { prefix: "/orders" })
 			for _, a := range x.argTokens(open) {
 				for n := a[0] + 1; x.kind(a[0]) == '{' && n < a[1] && n < open+matrixArgTokens; n++ {
 					if x.word(n) == "prefix" && x.kind(n+1) == ':' {
-						return strings.TrimRight(x.string(n+2), "/")
+						return strings.TrimRight(x.quoted(n+2), "/")
 					} else if x.kind(n) == '{' {
 						n = x.after(n) - 1
 					}
@@ -598,18 +590,18 @@ func (x *matrixFile) prefix(open int) string {
 			if x.word(open+1) == "r" {
 				open++
 			}
-			if s := strings.Trim(x.string(open+1), "^/$"); s != "" {
+			if s := strings.Trim(x.quoted(open+1), "^/$"); s != "" {
 				return "/" + s
 			}
 			return ""
 		}
 		for n := open + 1; n < int(x.t[open].match) && n < open+matrixArgTokens; n++ {
 			if w := x.word(n); (w == "prefix" || w == "url_prefix") && x.kind(n+1) == '=' {
-				return strings.TrimRight(x.string(n+2), "/")
+				return strings.TrimRight(x.quoted(n+2), "/")
 			} else if x.kind(n) == '{' {
 				n = x.after(n) - 1
-			} else if x.string(n) == "prefix" && x.kind(n+2) == tokFat {
-				return "/" + strings.Trim(x.string(n+3), "/")
+			} else if x.quoted(n) == "prefix" && x.kind(n+2) == tokFat {
+				return "/" + strings.Trim(x.quoted(n+3), "/")
 			}
 		}
 	}
@@ -754,7 +746,7 @@ func (m *matrixBuild) use(x *matrixFile, u int, path string) guardsFound {
 			if x.js {
 				under, sure = m.paths(x, args[0], true)
 			}
-			exact = strings.EqualFold(x.word(u), "all") && x.kind(args[0][0]) == tokQuote && !strings.Contains(x.string(args[0][0]), "*") // not what is below it
+			exact = strings.EqualFold(x.word(u), "all") && x.kind(args[0][0]) == tokQuote && !strings.Contains(x.quoted(args[0][0]), "*") // not what is below it
 		}
 		all := m.arguments(x, open)
 		same := func(p string) bool { return matrixUnder(path, p) && matrixUnder(p, path) }
@@ -792,7 +784,7 @@ func (m *matrixBuild) paths(x *matrixFile, a [2]int, follow bool) (paths []strin
 	i := a[0]
 	switch k := x.kind(i); {
 	case k == tokQuote:
-		if s := x.string(i); strings.HasPrefix(s, "/") {
+		if s := x.quoted(i); strings.HasPrefix(s, "/") {
 			return []string{reMatrixRest.ReplaceAllString(s, "")}, true
 		}
 	case k == '{', k == tokOther && x.text(i, i+1) == "/", x.word(i) == "new" && x.word(i+1) == "RegExp":
@@ -983,7 +975,7 @@ func (m *matrixBuild) names(g *guardsFound, x *matrixFile, i, end int, way strin
 			}
 			i = x.after(i) - 1
 		case k == tokQuote && aliases:
-			if s := x.string(i); s != "" && !strings.ContainsAny(s, "/ ") { // auth:api, can:update,post
+			if s := x.quoted(i); s != "" && !strings.ContainsAny(s, "/ ") { // auth:api, can:update,post
 				s, _, _ = strings.Cut(s, ":")
 				m.judge(g, x, i, matrixClip(s, 100), way, true)
 			}

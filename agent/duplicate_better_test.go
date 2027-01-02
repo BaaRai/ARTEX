@@ -209,9 +209,6 @@ func TestRetestTrafficAttributionInNonSandboxMode(t *testing.T) {
 	if got := wireTaskID(ctx); got != "retest-42" {
 		t.Fatalf("wireTaskID = %q, want retest-42", got)
 	}
-	if got := bashLoopTaskID(ctx); got != "retest-42" {
-		t.Fatalf("bashLoopTaskID = %q, want retest-42", got)
-	}
 	env := proxyEnvForTaskID(tr.ProxyAddr(), tr.CACertPath(), recordingProxyTaskID(ctx, nil))
 	wantProxy := tr.TaskProxyURL(tr.ProxyAddr(), "retest-42", true)
 	foundProxy := false

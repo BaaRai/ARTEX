@@ -1905,7 +1905,7 @@ func unwrapSimpleLocalCall(args []*syntax.Word) (prog string, argIdx int, ok boo
 		}
 		base := path.Base(cw.Value)
 		switch base {
-		case "command":
+		case "command", "time":
 			i++
 			for i < len(args) {
 				next := callWordOf(args[i])
@@ -1964,26 +1964,6 @@ func unwrapSimpleLocalCall(args []*syntax.Word) (prog string, argIdx int, ok boo
 				} else if strings.HasPrefix(next.Value, "-") && next.Value != "-" {
 					return "", 0, false
 				}
-			}
-		case "time":
-			i++
-			for i < len(args) {
-				next := callWordOf(args[i])
-				if !next.Literal {
-					return "", 0, false
-				}
-				if next.Value == "--" {
-					i++
-					break
-				}
-				if next.Value == "-p" {
-					i++
-					continue
-				}
-				if strings.HasPrefix(next.Value, "-") && next.Value != "-" {
-					return "", 0, false
-				}
-				break
 			}
 		case "env":
 			i++

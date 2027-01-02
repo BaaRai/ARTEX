@@ -1188,7 +1188,18 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 	// A separate flag, not CARDINALITY of the array: an empty company list can
 	// arrive as SQL NULL, and CARDINALITY(NULL) is NULL.
 	unscoped := len(taskCtx.CompanyIDs) == 0
-	rows, err := d.QueryContext(ctx, `
+	candidates, err := queryListContext(ctx, d, func(rows *sql.Rows) (Lesson, error) {
+		var l Lesson
+		var evidence []byte
+		if err := rows.Scan(&l.ID, &l.Kind, &l.Cue, &l.Action,
+			&l.CategoryID, &l.CompanyID, &l.Status, &l.Support, &evidence); err != nil {
+			return l, err
+		}
+		if err := json.Unmarshal(evidence, &l.Evidence); err != nil {
+			return l, err
+		}
+		return l, nil
+	}, `
 		WITH scoped AS (
 			SELECT l.id, l.kind, l.cue, l.action,
 			       COALESCE(l.category_id,0) AS category_id,
@@ -1228,23 +1239,6 @@ func (d *DB) TaskLessons(ctx context.Context, taskID int64, limit int) ([]Lesson
 		ORDER BY r.company_match DESC, r.category_match DESC, r.support DESC, r.id DESC`,
 		taskCtx.CompanyIDs, taskCtx.CategoryID, unscoped, perKindPool)
 	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	candidates := []Lesson{}
-	for rows.Next() {
-		var l Lesson
-		var evidence []byte
-		if err := rows.Scan(&l.ID, &l.Kind, &l.Cue, &l.Action,
-			&l.CategoryID, &l.CompanyID, &l.Status, &l.Support, &evidence); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(evidence, &l.Evidence); err != nil {
-			return nil, err
-		}
-		candidates = append(candidates, l)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return selectTaskLessons(candidates, taskCtx, limit), nil

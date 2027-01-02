@@ -93,7 +93,7 @@ func cloudPathLeads(facts, findings []*db.Node, history chainHistory) []Unlocked
 			c.EvidenceNodeIDs = []int64{first[c.ID+" settled"]}
 		}
 		if slices.ContainsFunc(out, func(o UnlockedChain) bool { return o.ID == c.ID }) ||
-			history.closedNegative(c, facts, findings) || cloudPathProved(history, c.ID, facts, findings) {
+			history.closedNegative(c, facts, findings) || history.proved(c.ID, facts, findings) {
 			continue
 		}
 		c.Priority = 87 - 8*len(out)
@@ -129,37 +129,4 @@ func (p cloudFactPath) lead(host string) UnlockedChain {
 		NextAction: "the cloud and cluster exports show this way to administrator rights: " + strings.Join(way, ", ") +
 			". " + cloudPathsTool + " with from and to says which statement, binding or setting each step rests on, what is open and how to close it. Check read-only that the first step still holds, then prove the way as far as the rules of the task allow and report the permission or setting that opens it",
 	}
-}
-
-// cloudPathProved reports whether a finished intent that carried the chain confirmed it: with
-// a finding, or with a fact that is verified.
-func cloudPathProved(h chainHistory, id string, facts, findings []*db.Node) bool {
-	for _, in := range h.intents {
-		if in == nil || in.State != "done" || !intentCarriesChain(in, id) {
-			continue
-		}
-		after, _ := steeredSince(in, id) // what it wrote before was about something else
-		yielded := func(n *db.Node) (map[string]any, bool) {
-			if n == nil || n.ID <= after || !slices.Contains(h.yieldsOf[in.ID], n.ID) || isInactiveChainNode(n) {
-				return nil, false
-			}
-			var p map[string]any
-			return p, json.Unmarshal(n.Payload, &p) == nil
-		}
-		for _, n := range findings {
-			if p, ok := yielded(n); ok {
-				if status, _ := p["status"].(string); !isDismissedFindingStatus(status) {
-					return true
-				}
-			}
-		}
-		for _, n := range facts {
-			if p, ok := yielded(n); ok {
-				if outcome, _ := p["outcome"].(string); strings.EqualFold(strings.TrimSpace(outcome), "verified") && !isUntrustedFactProvenance(n, p) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
