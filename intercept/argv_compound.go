@@ -1799,23 +1799,6 @@ func sgMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	return false
 }
 
-// capshMatchesArgv handles capsh [options] -- [shell arguments], which
-// launches a shell (bash unless --shell names another) with the words
-// after the separator as its arguments, so a -c among them carries the
-// command line. Without the separator capsh runs no command: it prints
-// capability state or exits after applying its options.
-func capshMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
-	payload, _, found, blocked := capshCommandPayload(args)
-	if blocked {
-		w.possible = true
-		return false
-	}
-	if !found {
-		return false
-	}
-	return nestedMatches(w, payload, depth)
-}
-
 // run0UsesViaShell reports whether the run0 options before the command
 // select the login-shell mode: --via-shell, or -i alone or in a bundle
 // of no-argument short options. Option values are skipped using the
