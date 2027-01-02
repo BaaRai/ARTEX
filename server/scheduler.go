@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +49,7 @@ func (sc *Scheduler) Run(ctx context.Context) {
 	if sc.pg == nil {
 		return
 	}
-	sc.init()
+	seeded := sc.init()
 	t := time.NewTicker(sc.tick)
 	defer t.Stop()
 	for {
@@ -56,68 +58,69 @@ func (sc *Scheduler) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			sc.s.reconcileConcurrency() // concurrency cap: start queued tasks as free slots appear
-			sc.step()
+			if !seeded {
+				seeded = sc.init()
+			}
+			sc.step(seeded)
 		}
 	}
 }
 
 // init seeds the watermarks on first run so pre-existing findings/goals don't all
-// fire at once — only events created AFTER the scheduler first starts count.
-func (sc *Scheduler) init() {
-	if sc.mustState(schedKeyLastFinding) == "" {
-		var maxID int64
-		if evs, err := sc.pg.NewFindingsSince(0); err == nil {
-			for _, e := range evs {
-				if e.NodeID > maxID {
-					maxID = e.NodeID
-				}
-			}
-		}
-		_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
+// fire at once — only events created AFTER the scheduler first starts count. It
+// reports whether every state is known to exist: scanning events before that would
+// fire for the whole history, so Run retries it.
+func (sc *Scheduler) init() bool {
+	err := errors.Join(
+		sc.seedWatermark(schedKeyLastFinding, sc.pg.NewFindingsSince),
+		sc.seedFiredSet(schedKeyFiredGoals, sc.pg.MetGoals),
+		sc.seedFiredSet(schedKeyFiredTimeouts, sc.pg.TimedOutTasks),
+		sc.seedWatermark(schedKeyLastToolCall, sc.pg.NewToolCallsSince),
+		sc.seedWatermark(schedKeyLastTaskCreate, sc.pg.NewTasksSince),
+	)
+	if err != nil {
+		log.Printf("[scheduler] init failed, retrying on the next tick: %v", err)
 	}
-	if sc.mustState(schedKeyFiredGoals) == "" {
-		set := map[int64]bool{}
-		if evs, err := sc.pg.MetGoals(); err == nil {
-			for _, e := range evs {
-				set[e.NodeID] = true
-			}
-		}
-		sc.saveFiredSet(schedKeyFiredGoals, set)
-	}
-	if sc.mustState(schedKeyFiredTimeouts) == "" {
-		set := map[int64]bool{}
-		if evs, err := sc.pg.TimedOutTasks(); err == nil {
-			for _, e := range evs {
-				set[e.NodeID] = true
-			}
-		}
-		sc.saveFiredSet(schedKeyFiredTimeouts, set)
-	}
-	if sc.mustState(schedKeyLastToolCall) == "" {
-		var maxID int64
-		if evs, err := sc.pg.NewToolCallsSince(0); err == nil {
-			for _, e := range evs {
-				if e.NodeID > maxID {
-					maxID = e.NodeID
-				}
-			}
-		}
-		_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
-	}
-	if sc.mustState(schedKeyLastTaskCreate) == "" {
-		var maxID int64
-		if evs, err := sc.pg.NewTasksSince(0); err == nil {
-			for _, e := range evs {
-				if e.NodeID > maxID {
-					maxID = e.NodeID
-				}
-			}
-		}
-		_ = sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
-	}
+	return err == nil
 }
 
-func (sc *Scheduler) step() {
+// seedWatermark saves the highest existing event id under key, unless a state is
+// already there.
+func (sc *Scheduler) seedWatermark(key string, eventsSince func(int64) ([]db.TaskEvent, error)) error {
+	if raw, err := sc.pg.GetSchedState(key); err != nil || raw != "" {
+		return err
+	}
+	events, err := eventsSince(0)
+	if err != nil {
+		return err
+	}
+	var maxID int64
+	for _, e := range events {
+		maxID = max(maxID, e.NodeID)
+	}
+	return sc.pg.SetSchedState(key, strconv.FormatInt(maxID, 10))
+}
+
+// seedFiredSet saves the ids of all existing events under key, unless a state is
+// already there.
+func (sc *Scheduler) seedFiredSet(key string, listEvents func() ([]db.TaskEvent, error)) error {
+	if raw, err := sc.pg.GetSchedState(key); err != nil || raw != "" {
+		return err
+	}
+	events, err := listEvents()
+	if err != nil {
+		return err
+	}
+	set := make(map[int64]bool, len(events))
+	for _, e := range events {
+		set[e.NodeID] = true
+	}
+	return sc.saveFiredSet(key, set)
+}
+
+// step fires the due interval triggers and, once init has seeded their state,
+// scans for new events.
+func (sc *Scheduler) step(seeded bool) {
 	triggers, err := sc.pg.ListEnabledTriggers()
 	if err != nil {
 		return
@@ -128,6 +131,9 @@ func (sc *Scheduler) step() {
 	// accumulated while none was enabled. Each scan already fires nothing
 	// when its want list is empty.
 	sc.fireIntervals(triggers)
+	if !seeded {
+		return
+	}
 	sc.fireFindings(triggers)
 	sc.fireGoals(triggers)
 	sc.fireTaskTimeouts(triggers)
@@ -179,7 +185,10 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 			want = append(want, tr)
 		}
 	}
-	last, _ := strconv.ParseInt(sc.mustState(schedKeyLastFinding), 10, 64)
+	last, ok := sc.watermark(schedKeyLastFinding)
+	if !ok {
+		return
+	}
 	events, err := sc.pg.NewFindingsSince(last)
 	if err != nil || len(events) == 0 {
 		return
@@ -217,7 +226,10 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 	}
 	// Mark goals as consumed whether or not a trigger is active, so enabling an
 	// on_goal_met trigger later doesn't replay every already-met goal.
-	fired := sc.firedSet(schedKeyFiredGoals)
+	fired, ok := sc.firedSet(schedKeyFiredGoals)
+	if !ok {
+		return
+	}
 	changed := false
 	for _, e := range events {
 		if fired[e.NodeID] {
@@ -234,7 +246,9 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 		}
 	}
 	if changed {
-		sc.saveFiredSet(schedKeyFiredGoals, fired)
+		if err := sc.saveFiredSet(schedKeyFiredGoals, fired); err != nil {
+			log.Printf("[scheduler] save %s failed: %v", schedKeyFiredGoals, err)
+		}
 	}
 }
 
@@ -269,7 +283,10 @@ func (sc *Scheduler) newTaskTimeouts() []db.TaskEvent {
 	if err != nil {
 		return nil
 	}
-	fired := sc.firedSet(schedKeyFiredTimeouts)
+	fired, ok := sc.firedSet(schedKeyFiredTimeouts)
+	if !ok {
+		return nil
+	}
 	current := make(map[int64]bool, len(events))
 	var out []db.TaskEvent
 	for _, e := range events {
@@ -280,7 +297,9 @@ func (sc *Scheduler) newTaskTimeouts() []db.TaskEvent {
 		out = append(out, e)
 	}
 	if len(out) > 0 || len(current) != len(fired) {
-		sc.saveFiredSet(schedKeyFiredTimeouts, current)
+		if err := sc.saveFiredSet(schedKeyFiredTimeouts, current); err != nil {
+			log.Printf("[scheduler] save %s failed: %v", schedKeyFiredTimeouts, err)
+		}
 	}
 	return out
 }
@@ -294,7 +313,10 @@ func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 			want = append(want, tr)
 		}
 	}
-	last, _ := strconv.ParseInt(sc.mustState(schedKeyLastTaskCreate), 10, 64)
+	last, ok := sc.watermark(schedKeyLastTaskCreate)
+	if !ok {
+		return
+	}
 	events, err := sc.pg.NewTasksSince(last)
 	if err != nil || len(events) == 0 {
 		return
@@ -326,7 +348,10 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 			want = append(want, tr)
 		}
 	}
-	last, _ := strconv.ParseInt(sc.mustState(schedKeyLastToolCall), 10, 64)
+	last, ok := sc.watermark(schedKeyLastToolCall)
+	if !ok {
+		return
+	}
 	events, err := sc.pg.NewToolCallsSince(last)
 	if err != nil || len(events) == 0 {
 		return
@@ -399,33 +424,50 @@ func trunc(s string, max int) string {
 	return string(r[:max]) + fmt.Sprintf("…(truncated, %d chars in total)", len(r))
 }
 
-func (sc *Scheduler) mustState(key string) string {
-	v, _ := sc.pg.GetSchedState(key)
-	return v
-}
-
-func (sc *Scheduler) firedSet(key string) map[int64]bool {
-	out := map[int64]bool{}
-	raw := sc.mustState(key)
-	if raw == "" {
-		return out
-	}
-	var ids []int64
-	if json.Unmarshal([]byte(raw), &ids) == nil {
-		for _, id := range ids {
-			out[id] = true
+// watermark reads the last event id fired for. ok is false when it cannot be
+// read: the caller must skip its scan, since 0 would replay the whole history.
+func (sc *Scheduler) watermark(key string) (id int64, ok bool) {
+	raw, err := sc.pg.GetSchedState(key)
+	if err == nil && raw != "" {
+		id, err = strconv.ParseInt(raw, 10, 64)
+		if err == nil && id < 0 {
+			err = fmt.Errorf("negative watermark %d", id)
 		}
 	}
-	return out
+	if err != nil {
+		log.Printf("[scheduler] read %s failed, skipping its scan: %v", key, err)
+		return 0, false
+	}
+	return id, true
 }
 
-func (sc *Scheduler) saveFiredSet(key string, set map[int64]bool) {
+// firedSet reads the ids already fired for. ok is false when they cannot be read:
+// the caller must skip its scan, since an empty set would fire them all again.
+func (sc *Scheduler) firedSet(key string) (set map[int64]bool, ok bool) {
+	raw, err := sc.pg.GetSchedState(key)
+	var ids []int64
+	if err == nil && raw != "" {
+		err = json.Unmarshal([]byte(raw), &ids)
+		if err == nil && (ids == nil || slices.ContainsFunc(ids, func(id int64) bool { return id <= 0 })) {
+			err = fmt.Errorf("malformed fired set %s", trunc(raw, 100)) // null or an id no event can have
+		}
+	}
+	if err != nil {
+		log.Printf("[scheduler] read %s failed, skipping its scan: %v", key, err)
+		return nil, false
+	}
+	set = make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set, true
+}
+
+func (sc *Scheduler) saveFiredSet(key string, set map[int64]bool) error {
 	ids := make([]int64, 0, len(set))
 	for id := range set {
 		ids = append(ids, id)
 	}
 	b, _ := json.Marshal(ids)
-	if err := sc.pg.SetSchedState(key, string(b)); err != nil {
-		log.Printf("[scheduler] save %s failed: %v", key, err)
-	}
+	return sc.pg.SetSchedState(key, string(b))
 }
