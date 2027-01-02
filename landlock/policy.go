@@ -76,6 +76,8 @@ type Rule struct {
 	// WorkerPolicyWith marks extra directory grants, including ones merged
 	// into a base rule. Base rules alone may also refer to files.
 	directoryOnly bool
+	// mustExist makes an absent path an error instead of a skipped rule.
+	mustExist bool
 }
 
 // Policy is an allowlist. Rights may come from a path or its ancestors.

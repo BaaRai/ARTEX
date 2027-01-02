@@ -153,6 +153,10 @@ sandbox:
   # a RuntimeClass such as gvisor can differ per node, so the worker pod, not the
   # runner, decides.
   landlock: enforce
+  # One extra directory that worker commands may read and execute, for a custom
+  # worker image that keeps its programs outside the policy's directories, such as
+  # /nix/store (docs/LANDLOCK.md). Empty adds none.
+  workerExecDir: ""
   # Name of the cluster's globalDefault PriorityClass, if it has one: the
   # Priority admission plugin adds it to task pods.
   globalDefaultPriorityClass: ""

@@ -17,6 +17,7 @@ panel:
     ARTEX_HEAVY_TASK_CONCURRENCY: "1"
 sandbox:
   runtimeClassName: gvisor
+  workerExecDir: /nix/store
   globalDefaultPriorityClass: default-priority
   podReadyTimeout: 3m
   worker:

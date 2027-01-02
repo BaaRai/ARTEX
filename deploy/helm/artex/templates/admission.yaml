@@ -34,6 +34,14 @@ IPv4-mapped prefixes: mapped addresses leave the pod as IPv4, where the
 {{- if and $selinux (or (not (regexMatch (printf "^s0:%s,%s$" $cat $cat) $selinux)) (ne (len (regexFindAll "c[0-9]+" $selinux -1 | uniq)) 2)) }}
 {{- fail (printf "Invalid sandbox.selinuxLevel %q : expected s0:cN,cM with N != M in {0..1023}" $selinux) }}
 {{- end }}
+{{- /* The worker's artex.landlock annotation is the policy mode, plus the exec
+     directory when sandbox.workerExecDir is set (workerPolicy.marker,
+     sandbox/landlock_policy.go). The CEL expression quotes it as is. */}}
+{{- $execDir := .Values.sandbox.workerExecDir | default "" }}
+{{- if and $execDir (not (regexMatch "^(/[A-Za-z0-9_+.-]+)+$" $execDir)) }}
+{{- fail (printf "Invalid sandbox.workerExecDir %q : expected an absolute path of letters, digits and _+.-" $execDir) }}
+{{- end }}
+{{- $landlockMarkers := ternary (printf "['enforce;exec=%s', 'required;exec=%s', 'off']" $execDir $execDir) "['enforce', 'required', 'off']" (ne $execDir "") }}
 {{- $sePod := ternary (printf "has(object.spec.securityContext.seLinuxOptions) && has(object.spec.securityContext.seLinuxOptions.level) && object.spec.securityContext.seLinuxOptions.level == '%s' && !has(object.spec.securityContext.seLinuxOptions.user) && !has(object.spec.securityContext.seLinuxOptions.role) && !has(object.spec.securityContext.seLinuxOptions.type)" $selinux) "!has(object.spec.securityContext.seLinuxOptions)" (ne $selinux "") }}
 {{- $seCtr := ternary (printf "has(variables.c.securityContext.seLinuxOptions) && has(variables.c.securityContext.seLinuxOptions.level) && variables.c.securityContext.seLinuxOptions.level == '%s' && !has(variables.c.securityContext.seLinuxOptions.user) && !has(variables.c.securityContext.seLinuxOptions.role) && !has(variables.c.securityContext.seLinuxOptions.type)" $selinux) "!has(variables.c.securityContext.seLinuxOptions)" (ne $selinux "") }}
 {{- range $covered }}{{ $never = without $never . }}{{ end }}
@@ -146,8 +154,8 @@ spec:
     - expression: {{ printf "has(object.metadata.labels) && object.metadata.labels == %s" $podLabels | quote }}
       message: task pods carry only their exact management, task, component and applicable worker profile labels
     # kubernetes.io/limit-ranger is added by the LimitRanger admission plugin.
-    - expression: "has(object.metadata.annotations) && 'artex.task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.proxyAnnotations)) && (!('artex.landlock' in object.metadata.annotations) || object.metadata.annotations['artex.landlock'] in ['enforce', 'required', 'off']){{ if $capture }} && (!('artex.capture_ca' in object.metadata.annotations) || object.metadata.annotations['artex.capture_ca'] == '1'){{ end }}"
-      message: task pod annotations are artex.task on both pods, artex.landlock (enforce, required or off){{ if $capture }} and artex.capture_ca (1){{ end }} on the worker, artex.scope_hash on the proxy, plus kubernetes.io/limit-ranger
+    - expression: "has(object.metadata.annotations) && 'artex.task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.proxyAnnotations)) && (!('artex.landlock' in object.metadata.annotations) || object.metadata.annotations['artex.landlock'] in {{ $landlockMarkers }}){{ if $capture }} && (!('artex.capture_ca' in object.metadata.annotations) || object.metadata.annotations['artex.capture_ca'] == '1'){{ end }}"
+      message: task pod annotations are artex.task on both pods, artex.landlock (enforce, required or off, with the exec directory if one is set){{ if $capture }} and artex.capture_ca (1){{ end }} on the worker, artex.scope_hash on the proxy, plus kubernetes.io/limit-ranger
     - expression: {{ printf "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '%s-task' && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken && has(object.spec.enableServiceLinks) && !object.spec.enableServiceLinks" $full | quote }}
       message: task pods run as the task service account without its token and without service links
     - expression: "!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC) && !(has(object.spec.shareProcessNamespace) && object.spec.shareProcessNamespace) && !(has(object.spec.hostUsers) && object.spec.hostUsers)"

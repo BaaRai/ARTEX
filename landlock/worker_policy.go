@@ -3,6 +3,7 @@ package landlock
 import (
 	"fmt"
 	pkgpath "path"
+	"regexp"
 	"strings"
 )
 
@@ -154,5 +155,70 @@ func WorkerPolicyWith(grants []Rule) (Policy, error) {
 			p.Rules = append(p.Rules, Rule{Path: clean, Access: g.Access, directoryOnly: true})
 		}
 	}
+	return p, nil
+}
+
+// execDirRefusedRoots may not overlap an exec directory, in addition to
+// grantRefusedRoots: trees a worker can write, and system state that holds no
+// programs. /tmp stays non-executable, and /home and /usr as a whole are refused
+// because they contain writable directories.
+var execDirRefusedRoots = []string{
+	"/workspace", "/home/exec", "/tmp", "/usr/local/lib/artex-pycache",
+	"/etc", "/run", "/var",
+}
+
+// execDirRE keeps the directory safe to quote in flags, markers and the chart's
+// admission policy.
+var execDirRE = regexp.MustCompile(`^(/[A-Za-z0-9_+.-]+)+$`)
+
+// ValidateExecDir checks the one extra directory an operator can make executable
+// for a worker image that keeps its programs outside the base policy.
+func ValidateExecDir(p string) (string, error) {
+	clean, err := ValidateGrantPath(p)
+	if err != nil {
+		return "", err
+	}
+	if !execDirRE.MatchString(clean) {
+		return "", fmt.Errorf("landlock: exec directory %q may contain only letters, digits and _+.-", clean)
+	}
+	for _, root := range execDirRefusedRoots {
+		if pathsOverlap(clean, root) {
+			return "", fmt.Errorf("landlock: exec directory %s overlaps %s", clean, root)
+		}
+	}
+	return clean, nil
+}
+
+// pathsOverlap reports whether one clean path is the other or contains it.
+func pathsOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+// ExecDirOverlaps reports whether a grant on path reaches into execDir or contains
+// it. It compares the path as ValidateGrantPath normalizes it.
+func ExecDirOverlaps(execDir, path string) bool {
+	return pathsOverlap(strings.TrimSpace(path), execDir)
+}
+
+// WorkerPolicyWithExecDir is WorkerPolicyWith plus read and execute on execDir,
+// which comes from the operator's runner configuration, never from a grant. An
+// empty execDir adds nothing. The directory must exist and no component may be a
+// symlink. A write grant that overlaps it is refused: rights accumulate, so the
+// grant would make the directory writable and executable.
+func WorkerPolicyWithExecDir(execDir string, grants []Rule) (Policy, error) {
+	p, err := WorkerPolicyWith(grants)
+	if err != nil || execDir == "" {
+		return p, err
+	}
+	clean, err := ValidateExecDir(execDir)
+	if err != nil {
+		return Policy{}, err
+	}
+	for _, g := range grants {
+		if g.Access&Write != 0 && ExecDirOverlaps(clean, g.Path) {
+			return Policy{}, fmt.Errorf("landlock: write grant on %s overlaps the exec directory %s", g.Path, clean)
+		}
+	}
+	p.Rules = append(p.Rules, Rule{Path: clean, Access: Read | Execute, directoryOnly: true, mustExist: true})
 	return p, nil
 }

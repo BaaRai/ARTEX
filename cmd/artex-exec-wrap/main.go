@@ -8,12 +8,13 @@
 //     directly (trusting zero agent-writable state), sends SIGTERM then SIGKILL to
 //     every process owned by <uid> other than PID 1 and the killer itself, and
 //     exits 0 only when verified zero matching processes remain.
-//  3. `[--landlock=enforce|required|off] [--allow-read=<dir>|--allow-write=<dir>]... <timeout_ms> -- <argv...>`:
+//  3. `[--landlock=enforce|required|off] [--allow-exec=<dir>] [--allow-read=<dir>|--allow-write=<dir>]... <timeout_ms> -- <argv...>`:
 //     executes argv (zero shell interpolation) in its own process group,
 //     enforcing timeout_ms (SIGTERM -> 5s -> SIGKILL, exit 124). With enforce
 //     (the runner's default) or required, the command starts inside the Landlock
 //     filesystem policy; the allow flags are operator-approved extra paths the
-//     runner passes for this task. Without any flag the wrapper behaves like an
+//     runner passes for this task, and --allow-exec is the directory the operator
+//     configured for a custom image. Without any flag the wrapper behaves like an
 //     older build, which is what keeps administrator-supplied MCP images
 //     working.
 //  4. `--lockdown=<enforce|required> -- <argv...>`: internal stage of role 3.
@@ -62,6 +63,10 @@ const (
 	// limitation.
 	allowReadFlag  = "--allow-read="
 	allowWriteFlag = "--allow-write="
+	// allowExecFlag carries the one directory outside the base policy from which
+	// this worker image runs programs. It is runner configuration, not a grant: no
+	// request or approval can add it.
+	allowExecFlag = "--allow-exec="
 	// execIDFlag tags one supervised execution so --kill-exec can stop that
 	// command's process tree without affecting sibling commands in the worker.
 	execIDFlag   = "--exec-id="
@@ -121,7 +126,7 @@ func run() int {
 	mode, grants, timeoutMS, argv, err := parseExecArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
-		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap ["+landlockFlag+"enforce|required|off] [--allow-read=<dir>|--allow-write=<dir>]... [--exec-id=<hex>] <timeout_ms> -- <argv...>")
+		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap ["+landlockFlag+"enforce|required|off] [--allow-exec=<dir>] [--allow-read=<dir>|--allow-write=<dir>]... [--exec-id=<hex>] <timeout_ms> -- <argv...>")
 		return 2
 	}
 
@@ -805,6 +810,15 @@ func parseLeadingFlags(args []string) (mode string, grants []landlock.Rule, exec
 				return "", nil, "", nil, err
 			}
 			grants = append(grants, grant)
+		case strings.HasPrefix(arg, allowExecFlag):
+			dir, err := landlock.ValidateExecDir(strings.TrimPrefix(arg, allowExecFlag))
+			if err != nil {
+				return "", nil, "", nil, err
+			}
+			if d, _ := splitExecDir(grants); d != "" {
+				return "", nil, "", nil, fmt.Errorf("%s may be given once", allowExecFlag)
+			}
+			grants = append(grants, landlock.Rule{Path: dir, Access: execDirAccess})
 		case strings.HasPrefix(arg, execIDFlag):
 			id := strings.TrimSpace(strings.TrimPrefix(arg, execIDFlag))
 			if !validExecID(id) {
@@ -827,7 +841,24 @@ func grantRule(p string, access landlock.Access) (landlock.Rule, error) {
 	return landlock.Rule{Path: clean, Access: access}, nil
 }
 
-// grantArgs re-emits validated grants for the lockdown stage.
+// execDirAccess marks the exec directory among the parsed rules. A grant carries
+// only Read or only Write, so the two cannot be confused. Keeping it in the same
+// list means every check that fails closed for a grant also covers it.
+const execDirAccess = landlock.Read | landlock.Execute
+
+// splitExecDir separates the exec directory ("" when absent) from the grants.
+func splitExecDir(rules []landlock.Rule) (execDir string, grants []landlock.Rule) {
+	for _, r := range rules {
+		if r.Access == execDirAccess {
+			execDir = r.Path
+			continue
+		}
+		grants = append(grants, r)
+	}
+	return execDir, grants
+}
+
+// grantArgs re-emits validated rules for the lockdown stage.
 func grantArgs(grants []landlock.Rule) []string {
 	out := make([]string, 0, len(grants))
 	for _, g := range grants {
@@ -836,6 +867,8 @@ func grantArgs(grants []landlock.Rule) []string {
 			out = append(out, allowReadFlag+g.Path)
 		case g.Access == landlock.Write:
 			out = append(out, allowWriteFlag+g.Path)
+		case g.Access == execDirAccess:
+			out = append(out, allowExecFlag+g.Path)
 		}
 	}
 	return out
@@ -872,10 +905,11 @@ func runLockdown(mode string, grants []landlock.Rule, argv []string) int {
 		return 2
 	}
 	if len(argv) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --lockdown=<enforce|required> [--allow-read=<dir>|--allow-write=<dir>]... -- <argv...>")
+		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --lockdown=<enforce|required> [--allow-exec=<dir>] [--allow-read=<dir>|--allow-write=<dir>]... -- <argv...>")
 		return 2
 	}
-	policy, err := landlock.WorkerPolicyWith(grants)
+	execDir, pathGrants := splitExecDir(grants)
+	policy, err := landlock.WorkerPolicyWithExecDir(execDir, pathGrants)
 	if err != nil {
 		// A grant the runner sent does not validate: refuse in every mode,
 		// because the alternative is enforcing a policy nobody approved.

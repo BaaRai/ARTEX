@@ -2,7 +2,9 @@ package sandbox
 
 import (
 	"fmt"
+	"log"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/landlock"
@@ -37,6 +39,18 @@ func ParseLandlockMode(raw string) (string, error) {
 	}
 }
 
+// ParseWorkerExecDir validates ARTEX_WORKER_EXEC_DIR. Empty means none.
+func ParseWorkerExecDir(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	dir, err := landlock.ValidateExecDir(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s=%q: %w", EnvWorkerExecDir, raw, err)
+	}
+	return dir, nil
+}
+
 // landlockActive reports whether a result was produced under the policy. Both
 // enforcing modes set it; "" (a container that is not a worker, or a caller
 // that predates the policy) and off do not.
@@ -53,6 +67,53 @@ func landlockExecFlag(mode string) string {
 		mode = LandlockEnforce
 	}
 	return "--landlock=" + mode
+}
+
+// workerPolicy is the filesystem policy of a container: the one place that turns the
+// runner's configuration into wrapper flags and into the marker on a worker. The
+// zero value is a container without a policy (MCP).
+type workerPolicy struct {
+	mode string
+	// execDir is ARTEX_WORKER_EXEC_DIR; it has no meaning without an active mode.
+	execDir string
+}
+
+// flags renders the policy and the task's approved grants for artex-exec-wrap. The
+// zero value renders nothing, which is what an administrator's MCP image, built
+// against an older wrapper, keeps working with.
+func (p workerPolicy) flags(grants []PathGrant) []string {
+	if p.mode == "" {
+		return nil
+	}
+	out := []string{landlockExecFlag(p.mode)}
+	if p.execDir != "" && landlockActive(p.mode) {
+		out = append(out, "--allow-exec="+p.execDir)
+		grants = slices.DeleteFunc(slices.Clone(grants), p.conflicts)
+	}
+	return append(out, pathGrantArgs(grants)...)
+}
+
+// conflicts reports a write grant that overlaps the exec directory. The wrapper
+// refuses to run a command with one, because the rights would add up to write and
+// execute. An approval, which can be automatic, must not stop every command of the
+// task, so the runner leaves the grant out: the write stays denied.
+func (p workerPolicy) conflicts(g PathGrant) bool {
+	if g.Access != PathGrantWrite || !landlock.ExecDirOverlaps(p.execDir, g.Path) {
+		return false
+	}
+	log.Printf("[runner] ignoring the write grant on %q: it overlaps %s=%s", g.Path, EnvWorkerExecDir, p.execDir)
+	return true
+}
+
+// marker is recorded on a worker (LabelLandlock, AnnotationLandlock). A worker with
+// another marker was created under another policy and is replaced. The exec
+// directory is part of the one marker, so a runner that predates it also replaces a
+// worker that has the extra rights.
+func (p workerPolicy) marker() string {
+	if p.execDir != "" && landlockActive(p.mode) {
+		return p.mode + ";exec=" + p.execDir
+	}
+	return p.mode
 }
 
 // policyDenialRE matches what the kernel, a shell or a language runtime prints

@@ -3,10 +3,13 @@
 package main
 
 import (
+	"bytes"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -389,6 +392,100 @@ func TestInvalidDirectoryGrantFailsClosed(t *testing.T) {
 					t.Errorf("%s with %s: exit %d\n%s", mode, tc.path, code, out)
 				}
 			})
+		}
+	}
+}
+
+// execDirFixture returns a directory outside the base policy with a program in it: a
+// copy of this test binary, which prints its usage and exits 2 without arguments.
+func execDirFixture(t *testing.T) (dir, program string) {
+	t.Helper()
+	// The policy refuses a directory under /tmp, /var or root's home.
+	parents := []string{os.Getenv("HOME"), "/srv"}
+	if u, err := user.Current(); err == nil {
+		parents = append(parents, u.HomeDir)
+	}
+	for _, parent := range parents {
+		parent, err := filepath.EvalSymlinks(parent)
+		if err != nil {
+			continue
+		}
+		if _, err := landlock.ValidateExecDir(filepath.Join(parent, "x")); err != nil {
+			continue
+		}
+		if dir, err = os.MkdirTemp(parent, "artex-exec-dir-"); err == nil {
+			break
+		}
+	}
+	if dir == "" {
+		skipOrFail(t, "no directory for the fixture: none of %q is writable and allowed", parents)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A dynamic binary also executes its loader, which the base policy must cover.
+	if f, err := elf.NewFile(bytes.NewReader(binary)); err == nil {
+		if s := f.Section(".interp"); s != nil {
+			raw, _ := s.Data()
+			loader := strings.TrimRight(string(raw), "\x00")
+			if landlock.WorkerPolicy().Effective(loader)&landlock.Execute == 0 {
+				skipOrFail(t, "the loader %s is outside the base policy; use CGO_ENABLED=0", loader)
+			}
+		}
+	}
+	program = filepath.Join(dir, "program")
+	if err := os.WriteFile(program, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, program
+}
+
+func TestExecDirRunsItsPrograms(t *testing.T) {
+	t.Parallel()
+	requireLandlock(t)
+	dir, program := execDirFixture(t)
+	for _, mode := range []string{"enforce", "required"} {
+		out, code := runWrappedRaw(t, []string{"--landlock=" + mode, "5000", "--", program})
+		if code != 126 || !strings.Contains(out, "permission denied") {
+			t.Errorf("%s without the exec directory: exit %d\n%s", mode, code, out)
+		}
+		out, code = runWrappedRaw(t, []string{"--landlock=" + mode, "--allow-exec=" + dir, "5000", "--", program})
+		if code != 2 || !strings.Contains(out, "usage: artex-exec-wrap") {
+			t.Errorf("%s with the exec directory: exit %d\n%s", mode, code, out)
+		}
+	}
+}
+
+// A wrong exec directory must stop the command in both modes, never run it without
+// the policy.
+func TestInvalidExecDirFailsClosed(t *testing.T) {
+	t.Parallel()
+	requireLandlock(t)
+	dir, program := execDirFixture(t)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"enforce", "required"} {
+		for name, flags := range map[string][]string{
+			"absent":              {"--allow-exec=" + filepath.Join(dir, "absent")},
+			"file":                {"--allow-exec=" + program},
+			"symlink":             {"--allow-exec=" + link},
+			"write_grant_at":      {"--allow-exec=" + dir, "--allow-write=" + dir},
+			"write_grant_above":   {"--allow-exec=" + dir, "--allow-write=" + filepath.Dir(dir)},
+			"write_grant_beneath": {"--allow-exec=" + dir, "--allow-write=" + filepath.Join(dir, "sub")},
+		} {
+			args := append([]string{"--landlock=" + mode}, flags...)
+			out, code := runWrappedRaw(t, append(args, "5000", "--", "true"))
+			if code != 126 || !strings.Contains(out, "refusing to run the command") {
+				t.Errorf("%s/%s: exit %d\n%s", mode, name, code, out)
+			}
 		}
 	}
 }

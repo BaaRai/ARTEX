@@ -521,6 +521,9 @@ func TestComposeLandlockSettings(t *testing.T) {
 		if got := project.Services["artex-runner"].Environment[EnvLandlockMode]; got != want {
 			t.Errorf("%s: %s = %q, want %q", file, EnvLandlockMode, got, want)
 		}
+		if got := project.Services["artex-runner"].Environment[EnvWorkerExecDir]; got != "${ARTEX_WORKER_EXEC_DIR:-}" {
+			t.Errorf("%s: %s = %q, want it forwarded and empty by default", file, EnvWorkerExecDir, got)
+		}
 	}
 }
 

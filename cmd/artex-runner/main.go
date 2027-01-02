@@ -186,6 +186,13 @@ func buildBackend() (sandbox.Backend, error) {
 		return nil, err
 	}
 	logLandlockState(landlockMode)
+	workerExecDir, err := sandbox.ParseWorkerExecDir(os.Getenv(sandbox.EnvWorkerExecDir))
+	if err != nil {
+		return nil, err
+	}
+	if workerExecDir != "" {
+		log.Printf("[runner] %s: worker commands may also read and execute %s", sandbox.EnvWorkerExecDir, workerExecDir)
+	}
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
 	keysRoot := envOr(sandbox.EnvKeysRoot, sandbox.DefaultKeysRoot)
@@ -250,6 +257,7 @@ func buildBackend() (sandbox.Backend, error) {
 		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t upstream_proxy=%t worker_memory_mib=%d heavy_memory_mib=%d", sock, len(adbEndpoints), adbSerial != "", upstreamProxy != "", standardWorkerMiB, heavyWorkerMiB)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			Landlock:             landlockMode,
+			WorkerExecDir:        workerExecDir,
 			SocketPath:           sock,
 			MCPProfiles:          profiles,
 			MCPMemoryBudgetMiB:   budget,

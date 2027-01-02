@@ -186,6 +186,10 @@ spec:
             {{- end }}
             - name: ARTEX_LANDLOCK
               value: {{ .Values.sandbox.landlock | default "enforce" | quote }}
+            {{- with .Values.sandbox.workerExecDir }}
+            - name: ARTEX_WORKER_EXEC_DIR
+              value: {{ . | quote }}
+            {{- end }}
             - name: ARTEX_KUBE_DNS_NAMESPACE
               value: {{ .Values.sandbox.dns.namespace | quote }}
             - name: ARTEX_KUBE_DNS_LABELS

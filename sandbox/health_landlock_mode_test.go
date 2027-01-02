@@ -45,3 +45,25 @@ func TestRunnerHealthLandlockMode(t *testing.T) {
 		})
 	}
 }
+
+func TestRunnerHealthExecDir(t *testing.T) {
+	for dir, want := range map[string]string{"": "", "/nix/store": `"/nix/store"`} {
+		rs := &RunnerServer{backend: &execDirBackend{dir: dir}}
+		rec := httptest.NewRecorder()
+		rs.handleHealth(rec, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(raw["landlock_exec_dir"]); got != want {
+			t.Errorf("landlock_exec_dir = %s, want %s", got, want)
+		}
+	}
+}
+
+type execDirBackend struct {
+	stubTaskIDBackend
+	dir string
+}
+
+func (s *execDirBackend) LandlockExecDir() string { return s.dir }

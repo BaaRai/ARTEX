@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,13 +66,76 @@ func TestWrappedExecArgv(t *testing.T) {
 		{LandlockRequired, []string{"artex-exec-wrap", "--landlock=required", "60000", "--", "bash", "-c", "id"}},
 		{LandlockOff, []string{"artex-exec-wrap", "--landlock=off", "60000", "--", "bash", "-c", "id"}},
 	} {
-		got := wrappedExecArgv(req, tc.mode)
+		got := wrappedExecArgv(req, workerPolicy{mode: tc.mode})
 		if len(got) == 0 || got[0] != "/usr/local/bin/artex-exec-wrap" {
 			t.Fatalf("mode %q: argv[0] = %q", tc.mode, got[0])
 		}
 		got[0] = "artex-exec-wrap"
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("mode %q: argv = %q, want %q", tc.mode, got, tc.want)
+		}
+	}
+}
+
+// TestWorkerPolicyExecDir: the exec directory reaches the wrapper and the marker only
+// where a policy is active, so off and MCP containers keep the argv they had.
+func TestWorkerPolicyExecDir(t *testing.T) {
+	grants := []PathGrant{{Path: "/srv/data", Access: PathGrantRead}}
+	for _, tc := range []struct {
+		policy workerPolicy
+		flags  []string
+		marker string
+	}{
+		{workerPolicy{}, nil, ""},
+		{workerPolicy{execDir: "/nix/store"}, nil, ""},
+		{workerPolicy{LandlockOff, "/nix/store"}, []string{"--landlock=off", "--allow-read=/srv/data"}, "off"},
+		{workerPolicy{LandlockEnforce, ""}, []string{"--landlock=enforce", "--allow-read=/srv/data"}, "enforce"},
+		{workerPolicy{LandlockEnforce, "/nix/store"}, []string{"--landlock=enforce", "--allow-exec=/nix/store", "--allow-read=/srv/data"}, "enforce;exec=/nix/store"},
+		{workerPolicy{LandlockRequired, "/nix/store"}, []string{"--landlock=required", "--allow-exec=/nix/store", "--allow-read=/srv/data"}, "required;exec=/nix/store"},
+	} {
+		if got := tc.policy.flags(grants); !reflect.DeepEqual(got, tc.flags) {
+			t.Errorf("%+v: flags = %q, want %q", tc.policy, got, tc.flags)
+		}
+		if got := tc.policy.marker(); got != tc.marker {
+			t.Errorf("%+v: marker = %q, want %q", tc.policy, got, tc.marker)
+		}
+	}
+}
+
+// TestConflictingWriteGrantIsLeftOut: an approved write grant on the exec directory
+// must not reach the wrapper, which would refuse every command of the task.
+func TestConflictingWriteGrantIsLeftOut(t *testing.T) {
+	grants := []PathGrant{
+		{Path: "/nix", Access: PathGrantWrite},
+		{Path: "/nix/store", Access: PathGrantWrite},
+		{Path: "/nix/store/cache", Access: PathGrantWrite},
+		{Path: "/nix/store/cache", Access: PathGrantRead},
+		{Path: "/nix/var", Access: PathGrantWrite},
+	}
+	all := slices.Clone(grants)
+	got := workerPolicy{LandlockEnforce, "/nix/store"}.flags(grants)
+	want := []string{"--landlock=enforce", "--allow-exec=/nix/store", "--allow-read=/nix/store/cache", "--allow-write=/nix/var"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("flags = %q, want %q", got, want)
+	}
+	if !reflect.DeepEqual(grants, all) {
+		t.Error("flags changed the request's grants")
+	}
+	// Without an exec directory each grant is forwarded, as before.
+	if got := (workerPolicy{mode: LandlockEnforce}).flags(grants); len(got) != 1+len(grants) {
+		t.Errorf("flags without an exec directory = %q", got)
+	}
+}
+
+func TestParseWorkerExecDir(t *testing.T) {
+	for raw, want := range map[string]string{"": "", "  ": "", "/nix/store": "/nix/store", " /nix/store ": "/nix/store"} {
+		if got, err := ParseWorkerExecDir(raw); err != nil || got != want {
+			t.Errorf("ParseWorkerExecDir(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"nix/store", "/tmp", "/nix/store,/gnu/store", "/data"} {
+		if _, err := ParseWorkerExecDir(raw); err == nil || !strings.Contains(err.Error(), EnvWorkerExecDir) {
+			t.Errorf("ParseWorkerExecDir(%q) error = %v, want one that names %s", raw, err, EnvWorkerExecDir)
 		}
 	}
 }

@@ -216,3 +216,61 @@ func TestWorkerPolicyWith(t *testing.T) {
 		t.Fatal("policy validation accepted a grant changed to a protected path")
 	}
 }
+
+func TestValidateExecDir(t *testing.T) {
+	for _, bad := range []string{
+		"", "/", "nix/store", "/nix/store/", "/nix/../tmp", // not one clean absolute path
+		"/app", "/app/skills", "/data/x", "/keys", "/root/bin", "/proc", "/sys", "/dev/shm", // protected roots
+		"/workspace", "/workspace/bin", "/home", "/home/exec", "/home/exec/bin", "/tmp", "/tmp/x", // writable trees
+		"/usr", "/usr/local", "/usr/local/lib/artex-pycache/tmp",
+		"/etc", "/etc/alternatives", "/run/current-system", "/var", "/var/lib/tool",
+		"/nix/store,/srv", "/nix/store;x", "/srv/a b", "/srv/it's", "/srv/a\nb", // unsafe to quote
+	} {
+		if got, err := ValidateExecDir(bad); err == nil {
+			t.Errorf("ValidateExecDir(%q) = %q, want an error", bad, got)
+		}
+	}
+	for _, good := range []string{"/nix/store", "/gnu/store", "/srv/tools-1.2_x+y", "/home/linuxbrew/.linuxbrew", "/tmpfs", "/opt/tool"} {
+		if got, err := ValidateExecDir(good); err != nil || got != good {
+			t.Errorf("ValidateExecDir(%q) = %q, %v", good, got, err)
+		}
+	}
+}
+
+func TestWorkerPolicyWithExecDir(t *testing.T) {
+	grants := []Rule{{Path: "/srv/data", Access: Write}, {Path: "/nix/var", Access: Write}}
+	base, err := WorkerPolicyWith(grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	none, err := WorkerPolicyWithExecDir("", grants)
+	if err != nil || !reflect.DeepEqual(none, base) {
+		t.Fatalf("an empty exec directory changed the policy: %v", err)
+	}
+	p, err := WorkerPolicyWithExecDir("/nix/store", grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p.Rules[:len(base.Rules)], base.Rules) || len(p.Rules) != len(base.Rules)+1 {
+		t.Fatal("the exec directory must add exactly one rule")
+	}
+	for path, want := range map[string]Access{
+		"/nix/store": Read | Execute, "/nix/store/x/bin": Read | Execute, "/nix": 0, "/nix/storage": 0, "/srv/data": Write,
+	} {
+		if got := p.Effective(path); got != want {
+			t.Errorf("Effective(%s) = %s, want %s", path, got, want)
+		}
+	}
+	// Rights accumulate: a write grant above, at or below it would be write + execute.
+	for _, path := range []string{"/nix", "/nix/store", "/nix/store/x", " /nix "} {
+		if _, err := WorkerPolicyWithExecDir("/nix/store", []Rule{{Path: path, Access: Write}}); err == nil {
+			t.Errorf("a write grant on %s was accepted", path)
+		}
+		if _, err := WorkerPolicyWithExecDir("/nix/store", []Rule{{Path: path, Access: Read}}); err != nil {
+			t.Errorf("a read grant on %s was refused: %v", path, err)
+		}
+	}
+	if _, err := WorkerPolicyWithExecDir("/tmp", nil); err == nil {
+		t.Error("/tmp was accepted as the exec directory")
+	}
+}

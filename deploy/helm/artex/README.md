@@ -133,7 +133,7 @@ networkPolicy:
 ```
 
 `values.yaml` documents every other value, among them `sandbox.landlock` (`enforce`, `required`
-or `off`), `sandbox.worker.cpuLimit` and `memoryLimit` (2 CPUs and 2Gi per worker by default; the
+or `off`), `sandbox.workerExecDir` (for a custom worker image), `sandbox.worker.cpuLimit` and `memoryLimit` (2 CPUs and 2Gi per worker by default; the
 CPU limit must be at least the worker's 100m request, in millicores such as `500m` or cores with at
 most three decimals such as `0.5`), `sandbox.runtimeClassName` and `jepa`.
 `deploy/helm/test/values/` has more examples.
@@ -335,7 +335,8 @@ The policies apply to requests made with the runner's service account and admit 
 `sandbox/kube.go` builds:
 
 - **Task pods** (`task-pods`): the worker and proxy shapes, names, labels and annotations (the
-  worker's `artex.landlock` is `enforce`, `required` or `off`); the task service account without
+  worker's `artex.landlock` is `enforce`, `required` or `off`, and names
+  `sandbox.workerExecDir` when that is set); the task service account without
   its token and without service links; no host namespaces; one container with the configured image
   and command, uid and gid 10001, a read-only root filesystem, all capabilities dropped and
   RuntimeDefault seccomp; no environment from Secrets or other objects; the worker's and the

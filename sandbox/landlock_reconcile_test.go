@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,24 +22,30 @@ func TestDockerReplacesWorkerCreatedWithAnotherPolicyMode(t *testing.T) {
 	for _, tc := range []struct {
 		name, label, mode       string
 		wantReplace, failCreate bool
+		execDir                 string
 	}{
-		{"worker created with off", LandlockOff, LandlockRequired, true, false},
-		{"worker created before the label existed", "", LandlockRequired, true, false},
-		{"worker created with the configured mode", LandlockRequired, LandlockRequired, false, false},
-		{"empty mode enforces policy", LandlockEnforce, "", false, false},
-		{"replacement creation fails", LandlockOff, LandlockRequired, true, true},
+		{"worker created with off", LandlockOff, LandlockRequired, true, false, ""},
+		{"worker created before the label existed", "", LandlockRequired, true, false, ""},
+		{"worker created with the configured mode", LandlockRequired, LandlockRequired, false, false, ""},
+		{"empty mode enforces policy", LandlockEnforce, "", false, false, ""},
+		{"replacement creation fails", LandlockOff, LandlockRequired, true, true, ""},
+		{"exec directory added", LandlockRequired, LandlockRequired, true, false, "/nix/store"},
+		{"exec directory removed", "required;exec=/nix/store", LandlockRequired, true, false, ""},
+		{"exec directory changed", "required;exec=/gnu/store", LandlockRequired, true, false, "/nix/store"},
+		{"same exec directory", "required;exec=/nix/store", LandlockRequired, false, false, "/nix/store"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runDockerModeReconcile(t, tc.label, tc.mode, tc.wantReplace, tc.failCreate)
+			runDockerModeReconcile(t, tc.label, tc.mode, tc.execDir, tc.wantReplace, tc.failCreate)
 		})
 	}
 }
 
-func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failCreate bool) {
+func runDockerModeReconcile(t *testing.T, label, mode, execDir string, wantReplace, failCreate bool) {
 	ctx := context.Background()
 	root := t.TempDir()
 	b := NewDockerBackend(DockerConfig{WorkspaceRoot: root, AuditRoot: root})
 	b.cfg.Landlock = mode
+	b.cfg.WorkerExecDir = execDir
 	labels := func(component string, extra map[string]string) map[string]string {
 		m := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "t1", LabelComponent: component}
 		for k, v := range extra {
@@ -162,8 +169,8 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 	mu.Lock()
 	got := createdLabels[LabelLandlock]
 	mu.Unlock()
-	if got != LandlockRequired {
-		t.Fatalf("new worker label %s = %q, want %q", LabelLandlock, got, LandlockRequired)
+	if want := b.workerPolicy().marker(); got != want {
+		t.Fatalf("new worker label %s = %q, want %q", LabelLandlock, got, want)
 	}
 }
 
@@ -246,5 +253,89 @@ func runKubeModeReconcile(t *testing.T, creator string, strip bool, wantReplace 
 	}
 	if len(workers) != 1 {
 		t.Fatalf("worker pods after reconciliation = %v, want exactly one", workers)
+	}
+}
+
+// TestKubeReplacesWorkerPodCreatedWithAnotherExecDir: the exec directory is part of the
+// pod's policy, and every wrapped command in the pod, the network probes included,
+// carries the flag.
+func TestKubeReplacesWorkerPodCreatedWithAnotherExecDir(t *testing.T) {
+	workers := func(f *fakeKubeAPI) map[string]string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		out := map[string]string{}
+		for name, o := range f.objs["pods"] {
+			if strings.HasPrefix(name, "artex-w-") {
+				out[name], _ = dig(o, "metadata", "annotations", AnnotationLandlock).(string)
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name, before, after string
+	}{
+		{"added", "", "/nix/store"},
+		{"removed", "/nix/store", ""},
+		{"unchanged", "/nix/store", "/nix/store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f, srv := newFakeKubeAPI(t)
+			backend := func(dir string) *KubernetesBackend {
+				return newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock, c.WorkerExecDir = LandlockRequired, dir })
+			}
+			if _, err := backend(tc.before).Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			old := workers(f)
+			b := backend(tc.after)
+			if _, err := b.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.execs, f.execContainers = nil, nil
+			f.mu.Unlock()
+			if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			now := workers(f)
+			if len(old) != 1 || len(now) != 1 {
+				t.Fatalf("worker pods before %v, after %v, want one each", old, now)
+			}
+			for name, marker := range now {
+				if want := b.workerPolicy().marker(); marker != want {
+					t.Errorf("worker annotation = %q, want %q", marker, want)
+				}
+				if _, kept := old[name]; kept != (tc.before == tc.after) {
+					t.Errorf("worker pod kept = %v with exec directory %q then %q", kept, tc.before, tc.after)
+				}
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			probes, commands := 0, 0
+			for i, argv := range f.execs {
+				if f.execContainers[i] != kubeWorkerName {
+					continue
+				}
+				w := slices.Index(argv, "/usr/local/bin/artex-exec-wrap")
+				sep := slices.Index(argv, "--")
+				if w < 0 || sep < w {
+					t.Errorf("a worker command runs without the wrapper: %q", argv)
+					continue
+				}
+				flags := argv[w+1 : sep-1] // the timeout is last
+				if want := b.workerPolicy().flags(nil); !slices.Equal(flags, want) {
+					t.Errorf("wrapper flags = %q, want %q", flags, want)
+				}
+				if slices.Equal(argv[sep+1:], []string{"true"}) {
+					commands++
+				} else {
+					probes++
+				}
+			}
+			if commands != 1 || tc.before != tc.after && probes < 2 {
+				t.Errorf("recorded %d commands and %d worker probes", commands, probes)
+			}
+		})
 	}
 }

@@ -177,6 +177,9 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
 	}
+	if reporter, ok := rs.backend.(interface{ LandlockExecDir() string }); ok {
+		resp.LandlockExecDir = reporter.LandlockExecDir()
+	}
 	if reporter, ok := rs.backend.(workerMemoryProfilesReporter); ok {
 		standard, heavy := reporter.WorkerMemoryProfiles()
 		if standard > 0 {
