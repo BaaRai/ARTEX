@@ -260,8 +260,11 @@ var (
 	// A preceding, parenthesized, or newline-separated clause starting with a
 	// conditional conjunction still attaches a condition to the prohibition.
 	attachedConditionalRe = regexp.MustCompile(`(?i)^\s*(?:unless|until|except|before|when|if|only\s+(?:if|when|after)|provided(?:\s+that)?|as\s+long\s+as|once|after)\b`)
-	afterExplanatoryRe    = regexp.MustCompile(`(?i)^\s*after\s+all\b`)
+	afterExplanatoryRe    = regexp.MustCompile(`(?i)^\s*after\s+all\s*$`)
+	onceExplanatoryRe     = regexp.MustCompile(`(?i)^\s*once\s+(?:was|is|were|has|had)\b`)
+	providedByRe          = regexp.MustCompile(`(?i)^\s*provided\s+by\b`)
 	sentenceBoundaryRe    = regexp.MustCompile(`[.!?]`)
+	abbrevEndRe           = regexp.MustCompile(`(?i)\b(?:[a-z]\.[a-z]|etc|vs|dr|mr|ms)$`)
 	// An order to change something in words that mutatingVerb leaves out. It counts
 	// next to a prohibition ("do not modify users, add one").
 	changeOrderRe = regexp.MustCompile(`(?i)^\s*(?:(?:then|first|instead|just|only)\s+)?(?:add|insert|remove|edit|change|set|reset|replace|send|enable|disable|drop)\b`)
@@ -270,7 +273,14 @@ var (
 )
 
 func isAttachedConditional(clause string) bool {
-	return attachedConditionalRe.MatchString(clause) && !afterExplanatoryRe.MatchString(clause)
+	return attachedConditionalRe.MatchString(clause) &&
+		!afterExplanatoryRe.MatchString(clause) &&
+		!onceExplanatoryRe.MatchString(clause) &&
+		!providedByRe.MatchString(clause)
+}
+
+func isSentenceBoundary(before, sep string) bool {
+	return sentenceBoundaryRe.MatchString(sep) && !abbrevEndRe.MatchString(before)
 }
 
 func splitClausesWithSeps(s string, re *regexp.Regexp) (clauses, seps []string) {
@@ -300,7 +310,7 @@ func intentLooksMutating(summary string) bool {
 			if !conditionalRe.MatchString(rest) {
 				attachedCond := false
 				for j := i - 1; j >= 0; j-- {
-					if sentenceBoundaryRe.MatchString(seps[j]) {
+					if isSentenceBoundary(clauses[j], seps[j]) {
 						break
 					}
 					if strings.TrimSpace(clauses[j]) == "" {
@@ -311,7 +321,7 @@ func intentLooksMutating(summary string) bool {
 				}
 				if !attachedCond {
 					for j := i + 1; j < len(clauses); j++ {
-						if sentenceBoundaryRe.MatchString(seps[j-1]) {
+						if isSentenceBoundary(clauses[j-1], seps[j-1]) {
 							break
 						}
 						if strings.TrimSpace(clauses[j]) == "" {
