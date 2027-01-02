@@ -431,6 +431,9 @@ func resolveBinding(v string) (Target, bool) {
 	}
 	for _, s := range strings.Split(parts[2], ",") {
 		// Without its brackets an IPv6 address is not read as a target.
+		if strings.HasPrefix(s, "[") != strings.HasSuffix(s, "]") {
+			return Target{}, false
+		}
 		a, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"))
 		if err != nil || a.Zone() != "" || a.Is6() != strings.HasPrefix(s, "[") {
 			return Target{}, false
