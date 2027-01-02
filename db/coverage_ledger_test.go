@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"reflect"
 	"strconv"
 	"strings"
@@ -492,5 +493,248 @@ func TestRecordCoverageWithDiscoveryFactIntentIdentity(t *testing.T) {
 				t.Fatalf("yields edge = %v err=%v", edge, err)
 			}
 		})
+	}
+}
+
+// PG: WaiveCoverageLedgerEntries and WaiveCoverageCells close open needs_follow_up
+// rows with a mandatory reason, append audit rows to coverage_ledger_history,
+// leave already-closed rows untouched, respect actor/vector/alias matching, and
+// atomically close matching frontier + ledger rows in coverage mode without
+// double-counting.
+func TestWaiveCoverageLedgerEntriesPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	t.Run("goal mode ledger reconciliation with history audit trail", func(t *testing.T) {
+		task, err := d.CreateTaskWithOptions("waive ledger goal", "g", TaskCreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+		as := d.Assets()
+
+		for _, e := range []CoverageEntry{
+			{Surface: "/old/orders", RiskArea: "idor", Actor: "alice", Outcome: OutcomeNeedsFollowUp, Evidence: "fact 1", Reason: "pending recheck"},
+			{Surface: "/v2/orders", RiskArea: "idor_bola", Outcome: OutcomeReported, Evidence: "finding 1"},
+			{Surface: "POST https://app.example.test/search", RiskArea: "injection", Outcome: OutcomeNeedsFollowUp, Reason: "blocked"},
+		} {
+			if err := as.RecordCoverage(task.ID, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Validation checks reject missing reason, empty keys, or conflicting method/vector.
+		if _, err := as.WaiveCoverageLedgerEntries(task.ID, []FrontierKey{{Surface: "/old/orders", RiskArea: "idor"}}, "  ", "alice"); !errors.Is(err, ErrWaiverReasonRequired) {
+			t.Fatalf("blank reason err=%v, want ErrWaiverReasonRequired", err)
+		}
+		if _, err := as.WaiveCoverageLedgerEntries(task.ID, nil, "superseded", "alice"); !errors.Is(err, ErrFrontierInvalidInput) {
+			t.Fatalf("empty keys err=%v, want ErrFrontierInvalidInput", err)
+		}
+		if _, err := as.WaiveCoverageLedgerEntries(task.ID, []FrontierKey{{Surface: "POST https://app.example.test/search", RiskArea: "injection", Vector: "GET"}}, "superseded", "alice"); !errors.Is(err, ErrFrontierInvalidInput) {
+			t.Fatalf("conflicting method/vector err=%v, want ErrFrontierInvalidInput", err)
+		}
+
+		// Mismatched explicit actor does not close the row.
+		n, err := as.WaiveCoverageLedgerEntries(task.ID, []FrontierKey{{Surface: "/old/orders", RiskArea: "idor", Actor: "bob"}}, "wrong actor", "admin")
+		if err != nil || n != 0 {
+			t.Fatalf("mismatched actor waived=%d err=%v, want 0 nil", n, err)
+		}
+
+		// Empty actor matches the row via alias canonicalization, preserves stored actor & evidence,
+		// and method-prefixed surface closes the http:post entry while leaving /v2/orders untouched.
+		n, err = as.WaiveCoverageLedgerEntries(task.ID, []FrontierKey{
+			{Surface: "/old/orders", RiskArea: "idor"},
+			{Surface: "POST https://app.example.test/search", RiskArea: "injection"},
+			{Surface: "/v2/orders", RiskArea: "idor_bola"},
+		}, "superseded by later intent", "admin")
+		if err != nil || n != 2 {
+			t.Fatalf("waive ledger = %d err=%v, want 2 nil", n, err)
+		}
+
+		ledger, err := as.CoverageLedger(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ledger.Gaps) != 0 {
+			t.Fatalf("remaining gaps = %+v, want 0", ledger.Gaps)
+		}
+
+		var outcome, actor, evidence, reason, worker string
+		if err := d.QueryRow(`SELECT outcome, actor, evidence, reason, worker FROM coverage_ledger WHERE task_id=$1 AND surface='/old/orders' AND risk_area='idor_bola'`, task.ID).
+			Scan(&outcome, &actor, &evidence, &reason, &worker); err != nil {
+			t.Fatal(err)
+		}
+		if outcome != OutcomeWaived || actor != "alice" || evidence != "fact 1" || reason != "superseded by later intent" || worker != "operator:admin" {
+			t.Fatalf("updated ledger row = (%q, %q, %q, %q, %q)", outcome, actor, evidence, reason, worker)
+		}
+
+		// Already-closed /v2/orders row remains reported.
+		var closedOutcome string
+		if err := d.QueryRow(`SELECT outcome FROM coverage_ledger WHERE task_id=$1 AND surface='/v2/orders' AND risk_area='idor_bola'`, task.ID).Scan(&closedOutcome); err != nil {
+			t.Fatal(err)
+		}
+		if closedOutcome != OutcomeReported {
+			t.Fatalf("/v2/orders outcome = %q, want reported", closedOutcome)
+		}
+
+		// Audit trail in coverage_ledger_history has 3 initial + 2 operator waiver rows.
+		var histCount int
+		if err := d.QueryRow(`SELECT COUNT(*) FROM coverage_ledger_history WHERE task_id=$1 AND worker='operator:admin' AND outcome='waived'`, task.ID).Scan(&histCount); err != nil {
+			t.Fatal(err)
+		}
+		if histCount != 2 {
+			t.Fatalf("operator waiver history rows = %d, want 2", histCount)
+		}
+	})
+
+	t.Run("coverage mode WaiveCoverageCells closes frontier and ledger once including alias risk", func(t *testing.T) {
+		task, err := d.CreateTaskWithOptions("waive both", "g", TaskCreateOptions{
+			TaskMode:            TaskModeCoverage,
+			CoverageRiskClasses: []string{"idor_bola"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+		as := d.Assets()
+		if err := as.RecordCoverage(task.ID, CoverageEntry{
+			Surface:  "https://app.example.test/orders",
+			RiskArea: "idor_bola",
+			Outcome:  OutcomeNeedsFollowUp,
+			Reason:   "needs auth",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Waiving with alias risk_area "idor" closes both frontier and ledger cells once.
+		n, err := as.WaiveCoverageCells(task.ID, []FrontierKey{{
+			Surface:  "https://app.example.test/orders",
+			RiskArea: "idor",
+		}}, "accepted by operator", "tester")
+		if err != nil || n != 1 {
+			t.Fatalf("WaiveCoverageCells = %d err=%v, want 1 nil", n, err)
+		}
+		rep, err := as.CoverageFrontierSummary(task.ID, 10)
+		if err != nil || rep.OpenCount != 0 {
+			t.Fatalf("frontier after waive = %+v err=%v, want 0 open", rep, err)
+		}
+		ledger, err := as.CoverageLedger(task.ID)
+		if err != nil || len(ledger.Gaps) != 0 {
+			t.Fatalf("ledger after waive = %+v err=%v, want 0 gaps", ledger, err)
+		}
+	})
+
+	t.Run("waiving sole needs_follow_up row keeps mandatory class unexamined", func(t *testing.T) {
+		task, err := d.CreateTaskWithOptions("waive sole untested class", "g", TaskCreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+		ts := d.Exploration(task.ExplorationID)
+		if _, err := ts.AddNode(KindGoal, map[string]any{"vulnclass": "idor_bola", "summary": "check idor"}, 0, "open", "fixture", nil); err != nil {
+			t.Fatal(err)
+		}
+		as := d.Assets()
+		if err := as.RecordCoverage(task.ID, CoverageEntry{
+			Surface:  "/api/orders",
+			RiskArea: "idor_bola",
+			Outcome:  OutcomeNeedsFollowUp,
+			Reason:   "not started, no second account",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		n, err := as.WaiveCoverageLedgerEntries(task.ID, []FrontierKey{{Surface: "/api/orders", RiskArea: "idor_bola"}}, "accepted, not tested", "operator")
+		if err != nil || n != 1 {
+			t.Fatalf("waive = %d err=%v, want 1 nil", n, err)
+		}
+		ledger, err := as.CoverageLedger(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ledger.Unexamined) != 1 || ledger.Unexamined[0] != "idor_bola" {
+			t.Fatalf("Unexamined = %v, want [idor_bola]", ledger.Unexamined)
+		}
+		if len(ledger.Gaps) != 1 || ledger.Gaps[0].Kind != GapUnrecordedRiskClass || ledger.Gaps[0].RiskArea != "idor_bola" {
+			t.Fatalf("Gaps = %+v, want [unrecorded_risk_class idor_bola]", ledger.Gaps)
+		}
+	})
+
+	t.Run("migration upgrades legacy 5-outcome CHECK constraint to allow waived", func(t *testing.T) {
+		// Restore legacy 5-outcome CHECK, re-run the migration SQL, and verify 'waived' is allowed.
+		if _, err := d.Exec(`DO $$
+DECLARE c record;
+BEGIN
+    FOR c IN
+        SELECT con.conname FROM pg_constraint con
+        WHERE con.conrelid = 'coverage_ledger'::regclass AND con.contype = 'c' AND pg_get_constraintdef(con.oid) LIKE '%outcome%'
+    LOOP
+        EXECUTE format('ALTER TABLE coverage_ledger DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+    ALTER TABLE coverage_ledger ADD CONSTRAINT coverage_ledger_outcome_check
+        CHECK (outcome IN ('reported','no_issue_found','ruled_out','not_applicable','needs_follow_up'));
+END $$`); err != nil {
+			t.Fatal(err)
+		}
+		sqlBytes, err := fs.ReadFile(migrationsFS(), "coverage_ledger_waived_outcome.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(string(sqlBytes)); err != nil {
+			t.Fatalf("apply coverage_ledger_waived_outcome.sql: %v", err)
+		}
+		// Re-running must remain idempotent.
+		if _, err := d.Exec(string(sqlBytes)); err != nil {
+			t.Fatalf("re-apply coverage_ledger_waived_outcome.sql: %v", err)
+		}
+		var def string
+		if err := d.QueryRow(`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'coverage_ledger'::regclass AND conname = 'coverage_ledger_outcome_check'`).Scan(&def); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(def, "'waived'") {
+			t.Fatalf("constraint def = %q, want 'waived' allowed", def)
+		}
+	})
+}
+
+func TestBuildCoverageLedgerWaivedOutcomeSemantics(t *testing.T) {
+	t.Parallel()
+	if ValidCoverageOutcome(OutcomeWaived) {
+		t.Fatal("ValidCoverageOutcome(OutcomeWaived) = true, want false (operator-only outcome)")
+	}
+	// Sole waived entry closes needs_follow_up but leaves mandatory class unexamined.
+	sole := BuildCoverageLedger(
+		[]CoverageEntry{{Surface: "/api/orders", RiskArea: "idor_bola", Outcome: OutcomeWaived, Reason: "accepted, not tested"}},
+		[]string{"idor_bola"},
+		CoverageCompletenessFor("done", false, false, false),
+	)
+	if len(sole.Unexamined) != 1 || sole.Unexamined[0] != "idor_bola" {
+		t.Fatalf("sole waived Unexamined = %v, want [idor_bola]", sole.Unexamined)
+	}
+	if len(sole.Gaps) != 1 || sole.Gaps[0].Kind != GapUnrecordedRiskClass || sole.Gaps[0].RiskArea != "idor_bola" {
+		t.Fatalf("sole waived Gaps = %+v, want [unrecorded_risk_class idor_bola]", sole.Gaps)
+	}
+	// Waived entry alongside a real tested entry marks the class examined with zero gaps.
+	tested := BuildCoverageLedger(
+		[]CoverageEntry{
+			{Surface: "/api/orders (old)", RiskArea: "idor_bola", Outcome: OutcomeWaived, Reason: "superseded"},
+			{Surface: "/api/orders", RiskArea: "idor_bola", Outcome: OutcomeNoIssueFound, Evidence: "traffic 12"},
+		},
+		[]string{"idor_bola"},
+		CoverageCompletenessFor("done", false, false, false),
+	)
+	if len(tested.Unexamined) != 0 || len(tested.Gaps) != 0 {
+		t.Fatalf("waived+tested Unexamined=%v Gaps=%+v, want empty", tested.Unexamined, tested.Gaps)
+	}
+	// Waived entry without a reason still reports missing_reason.
+	noReason := BuildCoverageLedger(
+		[]CoverageEntry{{Surface: "/api/orders", RiskArea: "idor_bola", Outcome: OutcomeWaived}},
+		nil,
+		CoverageCompletenessFor("done", false, false, false),
+	)
+	if len(noReason.Gaps) != 1 || noReason.Gaps[0].Kind != GapMissingReason {
+		t.Fatalf("waived without reason Gaps = %+v, want [missing_reason]", noReason.Gaps)
 	}
 }

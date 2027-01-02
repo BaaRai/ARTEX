@@ -258,6 +258,11 @@ func FrontierStateForOutcome(e CoverageEntry) string {
 			return FrontierStateOutOfScope
 		}
 		return FrontierStateUntested
+	case OutcomeWaived:
+		if strings.TrimSpace(e.Reason) != "" {
+			return FrontierStateWaived
+		}
+		return FrontierStateUntested
 	case OutcomeNeedsFollowUp:
 		return FrontierStateUntested
 	default:
@@ -1064,6 +1069,63 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4 AND vector=$5 AND 
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			updated += int(n)
+		}
+	}
+	return updated, tx.Commit()
+}
+
+// WaiveCoverageCells atomically waives matching open coverage_frontier cells
+// (coverage mode) and closes matching needs_follow_up rows in coverage_ledger
+// as waived with an audit trail in coverage_ledger_history (both goal and
+// coverage mode). Each requested cell is counted at most once when it updates
+// either or both tables.
+func (s *AssetStore) WaiveCoverageCells(taskID int64, keys []FrontierKey, reason, waivedBy string) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("valid task_id is required")
+	}
+	reason, err := validateWaiveParams(taskID, keys, reason)
+	if err != nil {
+		return 0, err
+	}
+	waivedBy = NormalizeCoverageField(waivedBy)
+	worker := operatorCoverageWorker(waivedBy)
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockCoverageTask(ctx, tx, taskID); err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, k := range keys {
+		surf, _, actor, vector, riskAreas, err := normalizeWaiveKey(k)
+		if err != nil {
+			return 0, err
+		}
+		var frontierHit int64
+		for _, risk := range riskAreas {
+			rowVector := vector
+			if !isMethodScopedRiskArea(risk) && strings.HasPrefix(rowVector, HTTPVectorPrefix) {
+				rowVector = ""
+			}
+			res, err := tx.ExecContext(ctx, `UPDATE coverage_frontier
+SET state='waived', waiver_reason=$6, waived_by=$7, updated_at=now()
+WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4 AND vector=$5 AND state IN ('untested','running')`,
+				taskID, surf, risk, actor, rowVector, reason, waivedBy)
+			if err != nil {
+				return 0, err
+			}
+			n, _ := res.RowsAffected()
+			frontierHit += n
+		}
+		ledgerHit, err := waiveCoverageLedgerEntryTx(ctx, tx, taskID, surf, actor, vector, riskAreas, reason, worker)
+		if err != nil {
+			return 0, err
+		}
+		if frontierHit > 0 || ledgerHit > 0 {
+			updated++
 		}
 	}
 	return updated, tx.Commit()
