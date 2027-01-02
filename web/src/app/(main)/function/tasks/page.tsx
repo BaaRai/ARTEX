@@ -16,6 +16,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
   ArrowDownIcon,
@@ -46,6 +47,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
@@ -127,6 +129,10 @@ import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
+import { POLL, refreshQueries, writeQueriesData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
+import { useLastData } from "@/lib/query/use-last-data";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import {
   excerptKey,
@@ -145,6 +151,7 @@ import type {
   CoverageProfile,
   DeleteTaskOptions,
   DeleteTaskResult,
+  LLMProfile,
   Task,
   TaskArchive,
   TaskArchiveState,
@@ -170,15 +177,33 @@ import {
   concurrencySettingsDialogReducer,
   initialConcurrencySettingsDialogState,
 } from "./_state/concurrency-settings-dialog.reducer";
-import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
+import {
+  type CreateTaskForm,
+  createTaskSheetReducer,
+  initialCreateTaskSheetState,
+} from "./_state/create-task-sheet.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
-import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
+import { initTasksPageState, tasksPageReducer } from "./_state/tasks-page.reducer";
 import { loadWorkerMemoryProfiles } from "./_state/worker-memory-profiles";
 
 // POLL_MS is the task-list refresh interval. Task state moves on the server (planner /
 // worker), so the list has to be pulled; 10s is plenty for status / progress / token changes.
 const POLL_MS = 10_000;
 const MAX_SOURCE_TASKS = 8;
+const NO_TASKS: Task[] = [];
+const NO_CATEGORIES: TaskCategory[] = [];
+const NO_PROFILES: LLMProfile[] = [];
+const NO_COMPANIES: Company[] = [];
+
+function markActiveTask(r: { tasks: Task[]; active: string }): Task[] {
+  return r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
+}
+
+function moveTaskCategory(tasks: Task[], taskID: string, category: TaskCategory | null): Task[] {
+  return tasks.map((task) =>
+    task.id === taskID ? { ...task, category_id: category?.id, category_name: category?.name } : task,
+  );
+}
 
 // fmtDuration renders a run duration in seconds as a compact human string.
 function fmtDuration(sec: number): string {
@@ -319,12 +344,37 @@ export default function TasksPage() {
   const [state, dispatch] = React.useReducer(tasksPageReducer, undefined, () =>
     initTasksPageState(Math.floor(Date.now() / 1000)),
   );
-  const { tasks, nowSec, selectedIds } = state;
-  const { items: categories, loaded: categoriesLoaded } = state.categories;
+  const { nowSec, selectedIds } = state;
   const { query, status: statusFilter, category: categoryFilter, hydrated: filtersHydrated } = state.filters;
   const { page, size: pageSize } = state.pagination;
-  const batchControlling = bulkControlling(state.bulk);
-  const movingCategory = state.bulk.moveCategory.pending;
+  const queryClient = useQueryClient();
+  const companyIdRef = React.useRef(companyId);
+  companyIdRef.current = companyId;
+  const tasksQuery = useQuery({
+    queryKey: queryKeys.tasks(companyId),
+    queryFn: async ({ signal }) => {
+      const result = await api.tasks(companyId);
+      if (!signal.aborted && companyIdRef.current === companyId) {
+        dispatch({ type: "selection/pruned", keep: result.tasks.map((task) => task.id) });
+      }
+      return result;
+    },
+    select: markActiveTask,
+    refetchInterval: POLL_MS,
+    ...POLL,
+  });
+  const tasks = tasksQuery.data ?? NO_TASKS;
+  const tasksFailed = tasksQuery.isError && !tasksQuery.data;
+  const tasksSeen = useReadState(queryKeys.tasks(companyId), { silent: true }).seen;
+  const readTasks = tasksSeen ? tasks : NO_TASKS;
+  const tasksError = tasksQuery.isError && (
+    <ReadErrorNotice error={tasksQuery.error} onRetry={() => void tasksQuery.refetch()} />
+  );
+  const categoriesQuery = useQuery({ queryKey: queryKeys.taskCategories(), queryFn: api.taskCategories });
+  const categories = categoriesQuery.data ?? NO_CATEGORIES;
+  const categoriesError = categoriesQuery.isError && (
+    <ReadErrorNotice error={categoriesQuery.error} onRetry={() => void categoriesQuery.refetch()} />
+  );
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     TASK_SORT_PREFERENCE_KEY,
     TASK_SORT_FIELDS,
@@ -370,7 +420,6 @@ export default function TasksPage() {
   // Changes only with the full goals behind the excerpts, so that a poll with new
   // activity does not cancel a search that takes longer than POLL_MS.
   const excerpts = React.useMemo(() => excerptKey(tasks), [tasks]);
-  // A failed search is repeated after the next refresh of the list (see load).
   const [searchRetry, setSearchRetry] = React.useState(0);
   const searchFailedRef = React.useRef(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: searchRetry repeats a failed search.
@@ -383,8 +432,14 @@ export default function TasksPage() {
   }, [query, excerpts, searchRetry]);
   // While rowsStale, the rows are not the answer to the search field: nothing may
   // change a task through them. A selection needs the complete answer as well.
+  React.useEffect(() => {
+    if (!tasksQuery.dataUpdatedAt || !searchFailedRef.current) return;
+    searchFailedRef.current = false;
+    setSearchRetry((n) => n + 1);
+  }, [tasksQuery.dataUpdatedAt]);
   const rowsStale = !isCurrentSearch(search, query, excerpts);
-  const selectionLocked = rowsStale || search.error !== undefined;
+  const rowsUnread = rowsStale || !tasksSeen;
+  const selectionLocked = rowsUnread || search.error !== undefined;
   let searchNote = "";
   if (rowsStale) searchNote = t("Searching…");
   else if (search.error !== undefined) searchNote = t("Search failed: {error}. Trying again…", { error: search.error });
@@ -453,72 +508,37 @@ export default function TasksPage() {
     [pageIds],
   );
 
-  // lastRef holds the previous poll's serialized payload: the list is re-fetched every
-  // POLL_MS but usually comes back unchanged, and setTasks on an identical payload would
-  // re-render the whole page for nothing. Bail out when it matches.
-  const lastRef = React.useRef<string>("");
-
   const load = React.useCallback(() => {
-    api
-      .tasks(companyId)
-      .then((r) => {
-        const next = r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
-        // Before the check for an unchanged list: the search failed, not the list.
-        if (searchFailedRef.current) {
-          searchFailedRef.current = false;
-          setSearchRetry((n) => n + 1);
-        }
-        const sig = JSON.stringify(next);
-        if (sig === lastRef.current) return;
-        lastRef.current = sig;
-        dispatch({ type: "tasksLoaded", tasks: next });
-      })
-      .catch(() => {
-        // Polling is best-effort; the next interval retries automatically.
-      });
-  }, [companyId]);
-
-  const loadCategories = React.useCallback(() => {
-    api
-      .taskCategories()
-      .then((next) => {
-        dispatch({ type: "categoriesLoaded", categories: next });
-      })
-      .catch(() => {
-        // Category management remains retryable without blocking the task list.
-      });
-  }, []);
-
-  React.useEffect(() => {
-    load();
-    loadCategories();
-    const stopPolling = setVisibleInterval(load, POLL_MS);
-    return stopPolling;
-  }, [load, loadCategories]);
+    void refreshQueries(queryClient, { queryKey: queryKeys.tasksAll() });
+  }, [queryClient]);
 
   const refreshCategoriesAndTasks = React.useCallback(() => {
-    lastRef.current = "";
-    loadCategories();
+    void refreshQueries(queryClient, { queryKey: queryKeys.taskCategories() });
     load();
-  }, [load, loadCategories]);
+  }, [load, queryClient]);
 
   const applyTaskCategoryMove = React.useCallback(
     (taskID: string, category: TaskCategory | null) => {
-      // The reducer applies the move to the latest list; the poll signature is taken from this render's list.
-      dispatch({ type: "taskCategoryMoved", taskID, category });
-      lastRef.current = JSON.stringify(moveTaskCategory(tasks, taskID, category));
-      loadCategories();
+      void writeQueriesData(
+        queryClient,
+        { queryKey: queryKeys.tasksAll() },
+        (current: Awaited<ReturnType<typeof api.tasks>> | undefined) =>
+          current && { ...current, tasks: moveTaskCategory(current.tasks, taskID, category) },
+      );
+      void refreshQueries(queryClient, { queryKey: queryKeys.taskCategories() });
     },
-    [loadCategories, tasks],
+    [queryClient],
   );
 
+  const loadedCategories = categoriesQuery.data;
+  const categoriesFresh = useFreshRead(queryKeys.taskCategories());
   React.useEffect(() => {
-    if (!categoriesLoaded) return;
+    if (!loadedCategories || !categoriesFresh) return;
     if (categoryFilter === "all" || categoryFilter === UNCATEGORIZED_VALUE) return;
-    if (!categories.some((category) => String(category.id) === categoryFilter)) {
+    if (!loadedCategories.some((category) => String(category.id) === categoryFilter)) {
       dispatch({ type: "filtersChanged", patch: { category: "all" } });
     }
-  }, [categories, categoriesLoaded, categoryFilter]);
+  }, [loadedCategories, categoriesFresh, categoryFilter]);
 
   // Only tick every second when there really is a running task — otherwise "duration" is static, and an idle tick would
   // re-render the whole table for nothing.
@@ -556,8 +576,7 @@ export default function TasksPage() {
   );
 
   // controlTask is the inline pause/resume: bulk goes through controlTasksBatch, a single row uses the single-task endpoint, saving the
-  // "check first, then click bulk" detour. Clearing lastRef lets the next poll be accepted even with an identical payload; otherwise the state
-  // write-back would be swallowed by dedup and the button would look unresponsive.
+  // "check first, then click bulk" detour.
   const controlTask = React.useCallback(
     async (id: string, action: "pause" | "resume") => {
       try {
@@ -577,7 +596,6 @@ export default function TasksPage() {
         );
       } finally {
         // Refresh regardless of outcome: failures usually mean the state changed, and re-fetching restores the right button shape.
-        lastRef.current = "";
         load();
       }
     },
@@ -589,7 +607,6 @@ export default function TasksPage() {
       try {
         await api.renameTask(task.id, name);
         toast.success(t("Task #{id} renamed", { id: task.id }));
-        lastRef.current = "";
         load();
       } catch (error) {
         toast.error(t("Rename failed: {error}", { error: (error as Error).message }));
@@ -605,7 +622,6 @@ export default function TasksPage() {
       try {
         await api.pinTask(task.id, !pinned);
         toast.success(pinned ? t("Task #{id} unpinned", { id: task.id }) : t("Task #{id} pinned", { id: task.id }));
-        lastRef.current = "";
         load();
       } catch (error) {
         toast.error(
@@ -625,7 +641,6 @@ export default function TasksPage() {
         await api.archiveTask(task.id);
         toast.success(t("Task #{id} queued for archiving", { id: task.id }));
         setActiveTab("archived");
-        lastRef.current = "";
         load();
       } catch (error) {
         toast.error(t("Archive failed: {error}", { error: (error as Error).message }));
@@ -735,96 +750,93 @@ export default function TasksPage() {
     }
     dispatch({ type: "selection/cleared" });
     setActiveTab("archived");
-    lastRef.current = "";
     load();
   }, [archivableTaskIDs, load, setActiveTab]);
 
-  const controlSelectedTasks = React.useCallback(
-    async (action: "pause" | "resume", ids: string[]) => {
-      if (ids.length === 0 || batchControlling) return;
-      if (ids.length > 100) {
-        toast.error(t("You can control at most 100 tasks at once"));
-        return;
-      }
-      dispatch({ type: "request/started", key: action });
-      try {
-        const result = await api.controlTasksBatch(ids, action);
-        const succeeded = result.items.filter((item) => item.ok);
-        const failed = result.items.filter((item) => !item.ok);
-        if (succeeded.length > 0) {
-          toast.success(
-            action === "pause"
-              ? t("Paused {count} tasks", { count: succeeded.length })
-              : succeeded.some((item) => item.queued)
-                ? t("Resumed {count} tasks, some tasks were queued", { count: succeeded.length })
-                : t("Resumed {count} tasks", { count: succeeded.length }),
-          );
-        }
-        if (failed.length > 0) {
-          const details = failed
-            .slice(0, 3)
-            .map((item) => `#${item.id} (${item.error || t("state changed")})`)
-            .join("; ");
-          toast.error(
-            failed.length > 3
-              ? t("{count} tasks failed: {details} and more", { count: failed.length, details })
-              : t("{count} tasks failed: {details}", { count: failed.length, details }),
-          );
-        }
-        lastRef.current = "";
-        load();
-      } catch (error) {
-        toast.error(
+  const controlMutation = useMutation({
+    mutationFn: ({ action, ids }: { action: "pause" | "resume"; ids: string[] }) => api.controlTasksBatch(ids, action),
+    onSuccess: (result, { action }) => {
+      const succeeded = result.items.filter((item) => item.ok);
+      const failed = result.items.filter((item) => !item.ok);
+      if (succeeded.length > 0) {
+        toast.success(
           action === "pause"
-            ? t("Bulk pause failed: {error}", { error: (error as Error).message })
-            : t("Bulk resume failed: {error}", { error: (error as Error).message }),
+            ? t("Paused {count} tasks", { count: succeeded.length })
+            : succeeded.some((item) => item.queued)
+              ? t("Resumed {count} tasks, some tasks were queued", { count: succeeded.length })
+              : t("Resumed {count} tasks", { count: succeeded.length }),
         );
-      } finally {
-        dispatch({ type: "request/finished", key: action });
       }
+      if (failed.length > 0) {
+        const details = failed
+          .slice(0, 3)
+          .map((item) => `#${item.id} (${item.error || t("state changed")})`)
+          .join("; ");
+        toast.error(
+          failed.length > 3
+            ? t("{count} tasks failed: {details} and more", { count: failed.length, details })
+            : t("{count} tasks failed: {details}", { count: failed.length, details }),
+        );
+      }
+      load();
     },
-    [batchControlling, load],
-  );
+    onError: (error, { action }) => {
+      toast.error(
+        action === "pause"
+          ? t("Bulk pause failed: {error}", { error: error.message })
+          : t("Bulk resume failed: {error}", { error: error.message }),
+      );
+    },
+  });
+  const batchControlling = controlMutation.isPending ? controlMutation.variables.action : null;
+
+  const controlSelectedTasks = (action: "pause" | "resume", ids: string[]) => {
+    if (ids.length === 0 || batchControlling) return;
+    if (ids.length > 100) {
+      toast.error(t("You can control at most 100 tasks at once"));
+      return;
+    }
+    controlMutation.mutate({ action, ids });
+  };
 
   // The backend writes the whole batch's category changes in one transaction, so the only failures can be tasks deleted after being checked.
-  const moveSelectedTasksCategory = React.useCallback(
-    async (categoryID?: number) => {
-      const ids = [...selectedIds];
-      if (ids.length === 0 || movingCategory) return;
-      if (ids.length > 100) {
-        toast.error(t("You can change the category of at most 100 tasks at once"));
-        return;
+  const moveCategoryMutation = useMutation({
+    mutationFn: ({ ids, categoryID }: { ids: string[]; categoryID?: number }) =>
+      api.updateTasksCategory(ids, categoryID),
+    onSuccess: (result) => {
+      const succeeded = result.items.filter((item) => item.ok);
+      const failed = result.items.filter((item) => !item.ok);
+      const target = result.category?.name ?? t("Uncategorized");
+      if (succeeded.length > 0) {
+        toast.success(t('Moved {count} tasks to "{target}"', { count: succeeded.length, target }));
+        dispatch({ type: "selection/cleared" });
       }
-      dispatch({ type: "request/started", key: "moveCategory" });
-      try {
-        const result = await api.updateTasksCategory(ids, categoryID);
-        const succeeded = result.items.filter((item) => item.ok);
-        const failed = result.items.filter((item) => !item.ok);
-        const target = result.category?.name ?? t("Uncategorized");
-        if (succeeded.length > 0) {
-          toast.success(t('Moved {count} tasks to "{target}"', { count: succeeded.length, target }));
-          dispatch({ type: "selection/cleared" });
-        }
-        if (failed.length > 0) {
-          const details = failed
-            .slice(0, 3)
-            .map((item) => `#${item.id} (${item.error || t("task no longer exists")})`)
-            .join("; ");
-          toast.error(
-            failed.length > 3
-              ? t("{count} tasks could not be moved: {details} and more", { count: failed.length, details })
-              : t("{count} tasks could not be moved: {details}", { count: failed.length, details }),
-          );
-        }
-        refreshCategoriesAndTasks();
-      } catch (error) {
-        toast.error(t("Failed to change category: {error}", { error: (error as Error).message }));
-      } finally {
-        dispatch({ type: "request/finished", key: "moveCategory" });
+      if (failed.length > 0) {
+        const details = failed
+          .slice(0, 3)
+          .map((item) => `#${item.id} (${item.error || t("task no longer exists")})`)
+          .join("; ");
+        toast.error(
+          failed.length > 3
+            ? t("{count} tasks could not be moved: {details} and more", { count: failed.length, details })
+            : t("{count} tasks could not be moved: {details}", { count: failed.length, details }),
+        );
       }
+      refreshCategoriesAndTasks();
     },
-    [movingCategory, refreshCategoriesAndTasks, selectedIds],
-  );
+    onError: (error) => toast.error(t("Failed to change category: {error}", { error: error.message })),
+  });
+  const movingCategory = moveCategoryMutation.isPending;
+
+  const moveSelectedTasksCategory = async (categoryID?: number) => {
+    const ids = selectedTasks.map((task) => task.id);
+    if (ids.length === 0 || movingCategory || selectionLocked || !categoriesFresh) return;
+    if (ids.length > 100) {
+      toast.error(t("You can change the category of at most 100 tasks at once"));
+      return;
+    }
+    await moveCategoryMutation.mutateAsync({ ids, categoryID }).catch(() => undefined);
+  };
 
   return (
     <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
@@ -898,9 +910,9 @@ export default function TasksPage() {
               <span role="status" className="text-muted-foreground text-xs">
                 {searchNote}
               </span>
-              {selectedIds.size > 0 && (
+              {selectedTasks.length > 0 && (
                 <>
-                  <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedIds.size })}</span>
+                  <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedTasks.length })}</span>
                   <Button size="sm" variant="ghost" onClick={() => dispatch({ type: "selection/cleared" })}>
                     {t("Clear selection")}
                   </Button>
@@ -909,7 +921,7 @@ export default function TasksPage() {
                       size="sm"
                       variant="outline"
                       disabled={selectionLocked || batchControlling !== null}
-                      onClick={() => void controlSelectedTasks("pause", pausableTaskIDs)}
+                      onClick={() => controlSelectedTasks("pause", pausableTaskIDs)}
                     >
                       {batchControlling === "pause" ? (
                         <Spinner data-icon="inline-start" />
@@ -924,7 +936,7 @@ export default function TasksPage() {
                       size="sm"
                       variant="outline"
                       disabled={selectionLocked || batchControlling !== null}
-                      onClick={() => void controlSelectedTasks("resume", resumableTaskIDs)}
+                      onClick={() => controlSelectedTasks("resume", resumableTaskIDs)}
                     >
                       {batchControlling === "resume" ? (
                         <Spinner data-icon="inline-start" />
@@ -937,6 +949,7 @@ export default function TasksPage() {
                   {archivableTaskIDs.length > 0 && (
                     <ArchiveConfirmDialog
                       count={archivableTaskIDs.length}
+                      disabled={selectionLocked}
                       onConfirm={archiveSelectedTasks}
                       trigger={
                         <Button size="sm" variant="outline" disabled={selectionLocked}>
@@ -948,116 +961,134 @@ export default function TasksPage() {
                   )}
                   <MoveTasksCategoryDialog
                     categories={categories}
-                    count={selectedIds.size}
+                    readError={categoriesError}
+                    count={selectedTasks.length}
                     moving={movingCategory}
-                    disabled={selectionLocked}
+                    disabled={selectionLocked || !categoriesFresh}
                     onMove={moveSelectedTasksCategory}
                   />
-                  <BulkDeleteTasksDialog ids={[...selectedIds]} disabled={selectionLocked} onDelete={deleteTasks} />
+                  <BulkDeleteTasksDialog
+                    ids={selectedTasks.map((task) => task.id)}
+                    disabled={selectionLocked}
+                    onDelete={deleteTasks}
+                  />
                 </>
               )}
               <ConcurrencySettingsDialog />
               <CategoryManagementSheet
                 categories={categories}
-                tasks={tasks}
+                ready={categoriesFresh}
+                readError={categoriesError}
+                tasks={readTasks}
+                tasksUnread={!tasksSeen}
+                tasksError={tasksError}
                 onChanged={refreshCategoriesAndTasks}
                 onTaskMoved={applyTaskCategoryMove}
               />
               <CreateTaskSheet
-                tasks={tasks}
+                tasks={readTasks}
+                tasksUnread={!tasksSeen}
+                tasksError={tasksError}
                 categories={categories}
+                categoriesError={categoriesError}
                 onCreated={refreshCategoriesAndTasks}
                 onCategoriesChanged={refreshCategoriesAndTasks}
               />
             </div>
 
-            {tasks.length === 0 ? (
-              <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                {t('No tasks yet. Click "New task" at the top right to start.')}
-              </div>
-            ) : filtered.length === 0 ? (
-              <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                {searchNote || t("No matching tasks.")}
-              </div>
-            ) : (
-              <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
-                <TableHeader className="[&_tr]:border-t">
-                  <TableRow>
-                    <TableHead className="w-10">
-                      <Checkbox
-                        checked={headerChecked}
-                        disabled={selectionLocked}
-                        onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
-                        aria-label={t("Select all tasks on this page")}
+            {tasksError && <div className="mx-4 rounded-lg border border-dashed p-6 lg:mx-6">{tasksError}</div>}
+            {!tasksFailed &&
+              (tasksQuery.isPending ? (
+                <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
+                  {t("Loading…")}
+                </div>
+              ) : tasks.length === 0 ? (
+                <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
+                  {t('No tasks yet. Click "New task" at the top right to start.')}
+                </div>
+              ) : filtered.length === 0 ? (
+                <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
+                  {searchNote || t("No matching tasks.")}
+                </div>
+              ) : (
+                <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
+                  <TableHeader className="[&_tr]:border-t">
+                    <TableRow>
+                      <TableHead className="w-10">
+                        <Checkbox
+                          checked={headerChecked}
+                          disabled={selectionLocked}
+                          onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
+                          aria-label={t("Select all tasks on this page")}
+                        />
+                      </TableHead>
+                      <SortableTaskHead
+                        field="id"
+                        label="ID"
+                        activeField={sortField}
+                        direction={sortDirection}
+                        className="font-mono"
+                        onSort={sortTasksBy}
                       />
-                    </TableHead>
-                    <SortableTaskHead
-                      field="id"
-                      label="ID"
-                      activeField={sortField}
-                      direction={sortDirection}
-                      className="font-mono"
-                      onSort={sortTasksBy}
-                    />
-                    <TableHead>{t("Name")}</TableHead>
-                    <TableHead>{t("Description")}</TableHead>
-                    <TableHead>{t("Goal")}</TableHead>
-                    <SortableTaskHead
-                      field="status"
-                      label={t("Status")}
-                      activeField={sortField}
-                      direction={sortDirection}
-                      onSort={sortTasksBy}
-                    />
-                    <TableHead className="text-center">{t("Goal progress")}</TableHead>
-                    <TableHead className="text-center" title={t("Critical / High / Medium / Low")}>
-                      {t("Findings")} <span className="font-normal text-muted-foreground">{t("C/H/M/L")}</span>
-                    </TableHead>
-                    <TableHead className="text-center">{t("Running workers")}</TableHead>
-                    <SortableTaskHead
-                      field="created"
-                      label={t("Created at")}
-                      activeField={sortField}
-                      direction={sortDirection}
-                      align="right"
-                      onSort={sortTasksBy}
-                    />
-                    <SortableTaskHead
-                      field="duration"
-                      label={t("Duration")}
-                      activeField={sortField}
-                      direction={sortDirection}
-                      align="right"
-                      onSort={sortTasksBy}
-                    />
-                    <TableHead className="text-end">{t("Token")}</TableHead>
-                    <TableHead className="sticky end-0 z-10 bg-card text-end shadow-[-1px_0_0_0_hsl(var(--border))] rtl:shadow-[1px_0_0_0_hsl(var(--border))]">
-                      {t("Actions")}
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {paginated.map((task) => (
-                    <TaskRow
-                      key={task.id}
-                      task={task}
-                      // only running tasks consume nowSec; other rows get 0 — with unchanged props, memo blocks the per-second tick's
-                      // whole-table re-render and only the running rows advance their duration.
-                      nowSec={task.status === "running" ? nowSec : 0}
-                      onDelete={deleteTask}
-                      onControl={controlTask}
-                      onRename={renameTask}
-                      onTogglePinned={toggleTaskPinned}
-                      onArchive={queueTaskArchive}
-                      stale={rowsStale}
-                      selected={selectedIds.has(task.id)}
-                      selectionLocked={selectionLocked}
-                      onSelectedChange={toggleSelected}
-                    />
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+                      <TableHead>{t("Name")}</TableHead>
+                      <TableHead>{t("Description")}</TableHead>
+                      <TableHead>{t("Goal")}</TableHead>
+                      <SortableTaskHead
+                        field="status"
+                        label={t("Status")}
+                        activeField={sortField}
+                        direction={sortDirection}
+                        onSort={sortTasksBy}
+                      />
+                      <TableHead className="text-center">{t("Goal progress")}</TableHead>
+                      <TableHead className="text-center" title={t("Critical / High / Medium / Low")}>
+                        {t("Findings")} <span className="font-normal text-muted-foreground">{t("C/H/M/L")}</span>
+                      </TableHead>
+                      <TableHead className="text-center">{t("Running workers")}</TableHead>
+                      <SortableTaskHead
+                        field="created"
+                        label={t("Created at")}
+                        activeField={sortField}
+                        direction={sortDirection}
+                        align="right"
+                        onSort={sortTasksBy}
+                      />
+                      <SortableTaskHead
+                        field="duration"
+                        label={t("Duration")}
+                        activeField={sortField}
+                        direction={sortDirection}
+                        align="right"
+                        onSort={sortTasksBy}
+                      />
+                      <TableHead className="text-end">{t("Token")}</TableHead>
+                      <TableHead className="sticky end-0 z-10 bg-card text-end shadow-[-1px_0_0_0_hsl(var(--border))] rtl:shadow-[1px_0_0_0_hsl(var(--border))]">
+                        {t("Actions")}
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {paginated.map((task) => (
+                      <TaskRow
+                        key={task.id}
+                        task={task}
+                        // only running tasks consume nowSec; other rows get 0 — with unchanged props, memo blocks the per-second tick's
+                        // whole-table re-render and only the running rows advance their duration.
+                        nowSec={task.status === "running" ? nowSec : 0}
+                        onDelete={deleteTask}
+                        onControl={controlTask}
+                        onRename={renameTask}
+                        onTogglePinned={toggleTaskPinned}
+                        onArchive={queueTaskArchive}
+                        stale={rowsUnread}
+                        selected={selectedIds.has(task.id)}
+                        selectionLocked={selectionLocked}
+                        onSelectedChange={toggleSelected}
+                      />
+                    ))}
+                  </TableBody>
+                </Table>
+              ))}
             <TablePagination
               page={page}
               pageSize={pageSize}
@@ -1132,45 +1163,38 @@ function SortableTaskHead({
 
 function ConcurrencySettingsDialog() {
   const [state, dispatch] = React.useReducer(concurrencySettingsDialogReducer, initialConcurrencySettingsDialogState);
-  const { open } = state;
-  const { enabled, limit } = state.form;
-  const { pending: loading } = state.requests.load;
-  const { pending: saving } = state.requests.save;
+  const { open, edits } = state;
+  const queryClient = useQueryClient();
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, enabled: open });
+  const settingsFresh = useFreshRead(queryKeys.settings(), { enabled: open, silent: true });
+  const loading = settingsQuery.isFetching && !settingsFresh;
+  const loadFailed = open && settingsQuery.isError && !settingsFresh;
 
-  React.useEffect(() => {
-    if (!open) return;
-    dispatch({ type: "request/started", key: "load" });
-    api
-      .settings()
-      .then((settings) => {
-        dispatch({
-          type: "settingsLoaded",
-          form: { enabled: !!settings.task_concurrency_enabled, limit: String(settings.task_concurrency_limit ?? 5) },
-        });
-      })
-      .catch(() => {
-        // Keep the dialog usable with defaults; reopening retries the request.
-      })
-      .finally(() => dispatch({ type: "request/finished", key: "load" }));
-  }, [open]);
+  const enabled = edits.enabled ?? !!settingsQuery.data?.task_concurrency_enabled;
+  const limit = edits.limit ?? String(settingsQuery.data?.task_concurrency_limit ?? 5);
 
-  async function save() {
-    const nextLimit = Math.max(1, Math.floor(Number(limit) || 5));
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      await api.setSettings({ task_concurrency_enabled: enabled, task_concurrency_limit: nextLimit });
+  const saveMutation = useMutation({
+    mutationFn: (changed: typeof edits) =>
+      api.setSettings({
+        ...(changed.enabled !== undefined && { task_concurrency_enabled: changed.enabled }),
+        ...(changed.limit !== undefined && {
+          task_concurrency_limit: Math.max(1, Math.floor(Number(changed.limit) || 5)),
+        }),
+      }),
+    onSuccess: (saved) => {
+      void refreshQueries(queryClient, { queryKey: queryKeys.settings() });
       toast.success(
-        enabled
-          ? t("Concurrency limit enabled: at most {count} tasks can run simultaneously", { count: nextLimit })
+        saved.task_concurrency_enabled
+          ? t("Concurrency limit enabled: at most {count} tasks can run simultaneously", {
+              count: saved.task_concurrency_limit ?? 5,
+            })
           : t("Task concurrency limit disabled"),
       );
       dispatch({ type: "openChanged", open: false });
-    } catch (error) {
-      toast.error(t("Save failed: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
-  }
+    },
+    onError: (error) => toast.error(t("Save failed: {error}", { error: error.message })),
+  });
+  const saving = saveMutation.isPending;
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => dispatch({ type: "openChanged", open: nextOpen })}>
@@ -1198,7 +1222,7 @@ function ConcurrencySettingsDialog() {
               id="task-concurrency-enabled"
               checked={enabled}
               onCheckedChange={(checked) => dispatch({ type: "formChanged", patch: { enabled: checked } })}
-              disabled={loading}
+              disabled={loading || loadFailed}
             />
           </div>
           {enabled && (
@@ -1211,8 +1235,16 @@ function ConcurrencySettingsDialog() {
                 className="w-32"
                 value={limit}
                 onChange={(event) => dispatch({ type: "formChanged", patch: { limit: event.target.value } })}
-                disabled={loading}
+                disabled={loading || loadFailed}
               />
+            </div>
+          )}
+          {loadFailed && (
+            <div className="flex items-center justify-between gap-3 text-destructive text-sm">
+              <span>{t("Load failed: {error}", { error: settingsQuery.error?.message ?? "" })}</span>
+              <Button variant="outline" size="sm" onClick={() => void settingsQuery.refetch()}>
+                {t("Retry")}
+              </Button>
             </div>
           )}
         </div>
@@ -1220,7 +1252,7 @@ function ConcurrencySettingsDialog() {
           <DialogClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </DialogClose>
-          <Button onClick={save} disabled={loading || saving}>
+          <Button onClick={() => saveMutation.mutate(edits)} disabled={loading || saving || !settingsFresh}>
             {saving && <Loader2Icon className="animate-spin" />} {t("Save")}
           </Button>
         </DialogFooter>
@@ -1306,7 +1338,7 @@ const TaskRow = React.memo(function TaskRow({
       </TableCell>
       <TableCell className="font-medium">
         <div className="flex max-w-xs items-center gap-2">
-          <TaskNameEditor task={task} onRename={onRename} />
+          <TaskNameEditor task={task} disabled={stale} onRename={onRename} />
           {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
@@ -1418,7 +1450,15 @@ const TaskRow = React.memo(function TaskRow({
   );
 });
 
-function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task, name: string) => Promise<void> }) {
+function TaskNameEditor({
+  task,
+  disabled,
+  onRename,
+}: {
+  task: Task;
+  disabled: boolean;
+  onRename: (task: Task, name: string) => Promise<void>;
+}) {
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(task.name ?? "");
   const [saving, setSaving] = React.useState(false);
@@ -1501,6 +1541,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
         className="shrink-0 opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
         aria-label={t("Rename task #{id}", { id: task.id })}
         title={t("Rename")}
+        disabled={disabled}
         onClick={() => {
           setName(task.name ?? "");
           setEditing(true);
@@ -1609,10 +1650,12 @@ function archiveBlockReason(task: Task): string {
 function ArchiveConfirmDialog({
   count,
   trigger,
+  disabled,
   onConfirm,
 }: {
   count: number;
   trigger: React.ReactNode;
+  disabled: boolean;
   onConfirm: () => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -1632,7 +1675,7 @@ function ArchiveConfirmDialog({
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
-            disabled={pending}
+            disabled={pending || disabled}
             onClick={async (event) => {
               event.preventDefault();
               setPending(true);
@@ -1683,8 +1726,10 @@ function TaskArchiveAction({
       </Tooltip>
     );
   }
-  return <ArchiveConfirmDialog count={1} trigger={trigger} onConfirm={() => onArchive(task)} />;
+  return <ArchiveConfirmDialog count={1} trigger={trigger} disabled={disabled} onConfirm={() => onArchive(task)} />;
 }
+
+const NO_ARCHIVES: TaskArchive[] = [];
 
 const ARCHIVE_PROCESSING_STATES = new Set<TaskArchiveState>([
   "archive_queued",
@@ -1963,54 +2008,72 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const [panelState, dispatch] = React.useReducer(taskArchivesPanelReducer, initialTaskArchivesPanelState);
   const { query, state: stateFilter } = panelState.filters;
   const { page, size: pageSize } = panelState.pagination;
-  const { items: archives, total, loaded } = panelState.list;
-  const loading = !loaded;
   const { selected, overview } = panelState;
   const pendingRestoreIDs = React.useRef(new Set<number>());
   const overviewTrigger = React.useRef<HTMLButtonElement>(null);
   const searchRef = React.useRef<HTMLInputElement>(null);
-
-  const load = React.useCallback(async () => {
-    try {
-      const result = await api.taskArchives({
-        page,
-        size: pageSize,
-        q: query.trim(),
-        state: stateFilter === "all" ? undefined : stateFilter,
-      });
-      dispatch({ type: "list/loaded", items: result.items, total: result.total });
-      const pending = [...pendingRestoreIDs.current];
-      if (pending.length > 0) {
-        const states = await Promise.allSettled(pending.map((id) => api.taskArchive(id)));
-        let restored = false;
-        states.forEach((state, index) => {
-          if (state.status !== "rejected" || !(state.reason instanceof Error)) return;
-          if (!state.reason.message.includes("archive not found")) return;
-          pendingRestoreIDs.current.delete(pending[index]);
-          restored = true;
-        });
-        if (restored) onChanged();
+  const checkingRestoreIDs = React.useRef(new Set<number>());
+  const queryClient = useQueryClient();
+  const archivesInput = {
+    page,
+    size: pageSize,
+    q: query.trim(),
+    state: stateFilter === "all" ? undefined : stateFilter,
+  };
+  const archivesKeyText = JSON.stringify(archivesInput);
+  const archivesKeyRef = React.useRef(archivesKeyText);
+  archivesKeyRef.current = archivesKeyText;
+  const archivesQuery = useQuery({
+    queryKey: queryKeys.taskArchives(archivesInput),
+    queryFn: async ({ signal }) => {
+      const result = await api.taskArchives(archivesInput);
+      if (!signal.aborted && archivesKeyRef.current === archivesKeyText) {
+        dispatch({ type: "selection/pruned", keep: result.items.map((archive) => archive.id) });
       }
-    } catch (error) {
-      toast.error(t("Failed to load the archive list: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "list/loadFinished" });
-    }
-  }, [onChanged, page, pageSize, query, stateFilter]);
+      return result;
+    },
+    placeholderData: (previous, previousQuery) => {
+      const shown = previousQuery?.queryKey[1];
+      return shown?.q === archivesInput.q && shown?.state === archivesInput.state ? previous : undefined;
+    },
+    refetchInterval: 2_000,
+    ...POLL,
+  });
+  const archives = archivesQuery.data?.items ?? NO_ARCHIVES;
+  const total =
+    useLastData(
+      archivesQuery.isPlaceholderData ? undefined : archivesQuery.data?.total,
+      JSON.stringify({ ...archivesInput, page: 1 }),
+    ) ?? 0;
+  const loading = archivesQuery.isPending;
+  const archivesFailed = archivesQuery.isError && !archivesQuery.data;
+  const archivesSeen = useReadState(queryKeys.taskArchives(archivesInput), { silent: true }).seen;
+  const archivesUnread = !archivesSeen || archivesQuery.isPlaceholderData;
 
   React.useEffect(() => {
-    void load();
-    const stopPolling = setVisibleInterval(() => void load(), 2_000);
-    return stopPolling;
-  }, [load]);
+    if (!archivesQuery.dataUpdatedAt) return;
+    const pending = [...pendingRestoreIDs.current].filter((id) => !checkingRestoreIDs.current.has(id));
+    if (pending.length === 0) return;
+    for (const id of pending) checkingRestoreIDs.current.add(id);
+    for (const id of pending) {
+      void api
+        .taskArchive(id)
+        .catch((error: Error) => {
+          if (!error.message.includes("archive not found")) return;
+          pendingRestoreIDs.current.delete(id);
+          onChanged();
+        })
+        .finally(() => checkingRestoreIDs.current.delete(id));
+    }
+  }, [archivesQuery.dataUpdatedAt, onChanged]);
 
   const selectable = React.useMemo(
-    () => archives.filter((archive) => !ARCHIVE_PROCESSING_STATES.has(archive.state)),
-    [archives],
+    () => (archivesUnread ? [] : archives.filter((archive) => !ARCHIVE_PROCESSING_STATES.has(archive.state))),
+    [archives, archivesUnread],
   );
   const selectedArchives = React.useMemo(
-    () => archives.filter((archive) => selected.has(archive.id)),
-    [archives, selected],
+    () => (archivesUnread ? [] : archives.filter((archive) => selected.has(archive.id))),
+    [archives, archivesUnread, selected],
   );
   const restorable = selectedArchives.filter(
     (archive) => archive.state === "ready" || archive.state === "restore_failed",
@@ -2021,11 +2084,11 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const selectedAll = selectable.length > 0 && selectable.every((archive) => selected.has(archive.id));
   const selectedSome = selectable.some((archive) => selected.has(archive.id));
 
-  const afterAction = React.useCallback(() => {
+  const afterAction = () => {
     dispatch({ type: "selection/cleared" });
-    void load();
+    void refreshQueries(queryClient, { queryKey: queryKeys.taskArchivesAll() });
     onChanged();
-  }, [load, onChanged]);
+  };
 
   async function restoreMany(items: TaskArchive[]) {
     try {
@@ -2140,7 +2203,12 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </>
           )}
         </div>
-        {loading ? (
+        {archivesQuery.isError && (
+          <div className="mx-4 rounded-lg border border-dashed p-6 lg:mx-6">
+            <ReadErrorNotice error={archivesQuery.error} onRetry={() => void archivesQuery.refetch()} />
+          </div>
+        )}
+        {archivesFailed ? null : loading ? (
           <div className="flex justify-center py-20">
             <Spinner />
           </div>
@@ -2183,14 +2251,14 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             <TableBody>
               {archives.map((archive) => {
                 const processing = ARCHIVE_PROCESSING_STATES.has(archive.state);
-                const canRestore = archive.state === "ready" || archive.state === "restore_failed";
-                const canDelete = archive.state === "ready" || archive.state === "delete_failed";
+                const canRestore = !archivesUnread && (archive.state === "ready" || archive.state === "restore_failed");
+                const canDelete = !archivesUnread && (archive.state === "ready" || archive.state === "delete_failed");
                 return (
                   <TableRow key={archive.id} data-state={selected.has(archive.id) ? "selected" : undefined}>
                     <TableCell>
                       <Checkbox
                         checked={selected.has(archive.id)}
-                        disabled={processing}
+                        disabled={processing || archivesUnread}
                         onCheckedChange={(checked) =>
                           dispatch({ type: "archiveSelectionToggled", id: archive.id, checked: checked === true })
                         }
@@ -2272,7 +2340,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         >
                           <EyeIcon />
                         </Button>
-                        {ARCHIVE_FAILED_STATES.has(archive.state) && (
+                        {!archivesUnread && ARCHIVE_FAILED_STATES.has(archive.state) && (
                           <Button
                             size="icon"
                             variant="ghost"
@@ -2318,13 +2386,15 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </TableBody>
           </Table>
         )}
-        <TablePagination
-          page={page}
-          pageSize={pageSize}
-          total={total}
-          onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
-          onPageSizeChange={(size) => dispatch({ type: "pagination/sizeChanged", size })}
-        />
+        {(archivesQuery.data || total > 0) && (
+          <TablePagination
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
+            onPageSizeChange={(size) => dispatch({ type: "pagination/sizeChanged", size })}
+          />
+        )}
         {overview && (
           <ArchiveOverviewDialog
             key={overview.id}
@@ -2542,7 +2612,7 @@ function DeleteTaskDialog({
           <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || disabled}
             onClick={(event) => {
               event.preventDefault();
               void handleDelete();
@@ -2565,12 +2635,14 @@ function DeleteTaskDialog({
 // in for "no category" because Select rejects an empty string value.
 function MoveTasksCategoryDialog({
   categories,
+  readError,
   count,
   moving,
   disabled,
   onMove,
 }: {
   categories: TaskCategory[];
+  readError: React.ReactNode;
   count: number;
   moving: boolean;
   disabled: boolean;
@@ -2618,7 +2690,8 @@ function MoveTasksCategoryDialog({
               </SelectGroup>
             </SelectContent>
           </Select>
-          {categories.length === 0 && (
+          {readError}
+          {!readError && categories.length === 0 && (
             <FieldDescription>{t('No categories yet; create one in "Category management" first.')}</FieldDescription>
           )}
         </Field>
@@ -2629,7 +2702,7 @@ function MoveTasksCategoryDialog({
             </Button>
           </DialogClose>
           <Button
-            disabled={moving}
+            disabled={moving || disabled}
             onClick={() => {
               void onMove(target === UNCATEGORIZED_VALUE ? undefined : Number(target)).then(() => setOpen(false));
             }}
@@ -2706,7 +2779,7 @@ function BulkDeleteTasksDialog({
           <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || disabled}
             onClick={(event) => {
               event.preventDefault();
               void handleDelete();
@@ -2729,11 +2802,13 @@ function BulkDeleteTasksDialog({
 // input lag. Now typing only re-renders the drawer.
 function SourceTaskPicker({
   tasks,
+  tasksUnread,
   value,
   onValueChange,
   portalContainer,
 }: {
   tasks: Task[];
+  tasksUnread: boolean;
   value: string[];
   onValueChange: (value: string[]) => void;
   portalContainer?: React.RefObject<HTMLElement | null>;
@@ -2774,7 +2849,7 @@ function SourceTaskPicker({
         />
       </ComboboxChips>
       <ComboboxContent portalContainer={portalContainer}>
-        <ComboboxEmpty>{t("No matching tasks")}</ComboboxEmpty>
+        <ComboboxEmpty>{tasksUnread ? t("Loading…") : t("No matching tasks")}</ComboboxEmpty>
         <ComboboxList>
           {(taskID) => {
             const task = tasksByID.get(taskID);
@@ -3111,12 +3186,20 @@ function CategoryTaskDragPreview({ task }: { task: Task }) {
 
 function CategoryManagementSheet({
   categories,
+  ready,
+  readError,
   tasks,
+  tasksUnread,
+  tasksError,
   onChanged,
   onTaskMoved,
 }: {
   categories: TaskCategory[];
+  ready: boolean;
+  readError: React.ReactNode;
   tasks: Task[];
+  tasksUnread: boolean;
+  tasksError: React.ReactNode;
   onChanged: () => void;
   onTaskMoved: (taskID: string, category: TaskCategory | null) => void;
 }) {
@@ -3124,9 +3207,7 @@ function CategoryManagementSheet({
   const { open, deleteDialogOpen: deleteOpen } = state;
   const { view: selectedView, draftName } = state.editor;
   const newCategoryDraft = React.useRef<string | null>(null);
-  const { pending: saving } = state.requests.save;
-  const { pending: deleting } = state.requests.delete;
-  const { movingTaskID, activeTaskID } = state.drag;
+  const { activeTaskID } = state.drag;
   const wasOpen = React.useRef(false);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -3155,6 +3236,19 @@ function CategoryManagementSheet({
     [categories, selectedView],
   );
 
+  const savedName = React.useRef<{ view: typeof selectedView; name: string } | null>(null);
+  React.useEffect(() => {
+    if (!selectedCategory) return;
+    const previous = savedName.current;
+    savedName.current = { view: selectedCategory.id, name: selectedCategory.name };
+    if (
+      previous?.view === selectedCategory.id &&
+      previous.name !== selectedCategory.name &&
+      draftName === previous.name
+    )
+      dispatch({ type: "draftNameChanged", draftName: selectedCategory.name });
+  }, [selectedCategory, draftName]);
+
   const uncategorizedCount = React.useMemo(() => tasks.filter((task) => task.category_id == null).length, [tasks]);
 
   const visibleTasks = React.useMemo(() => {
@@ -3162,57 +3256,76 @@ function CategoryManagementSheet({
     if (typeof selectedView === "number") return tasks.filter((task) => task.category_id === selectedView);
     return [];
   }, [selectedView, tasks]);
+  let taskCountNote = selectedCategory
+    ? t("This category contains {count} tasks.", { count: visibleTasks.length })
+    : t("{count} tasks are not yet categorized.", { count: visibleTasks.length });
+  if (tasksUnread) taskCountNote = tasksError ? "" : t("Loading…");
 
   const activeTask = React.useMemo(() => tasks.find((task) => task.id === activeTaskID) ?? null, [activeTaskID, tasks]);
 
-  async function saveCategory() {
-    const name = draftName.trim();
-    if (!name || saving || selectedView === "uncategorized") return;
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (selectedView === "new") {
-        const created = await api.createTaskCategory(name);
+  const saveMutation = useMutation({
+    mutationFn: ({ view, name }: { view: number | "new"; name: string }) =>
+      view === "new" ? api.createTaskCategory(name) : api.renameTaskCategory(view, name),
+    onSuccess: (category, { view }) => {
+      if (view === "new") {
         newCategoryDraft.current = null;
-        dispatch({ type: "viewSelected", view: created.id, draftName: created.name });
+        if (selectedView === "new") dispatch({ type: "viewSelected", view: category.id, draftName: category.name });
         toast.success(t("Category created"));
       } else {
-        const updated = await api.renameTaskCategory(selectedView, name);
-        dispatch({ type: "draftNameChanged", draftName: updated.name });
+        if (selectedView === view) dispatch({ type: "draftNameChanged", draftName: category.name });
         toast.success(t("Category updated"));
       }
       onChanged();
-    } catch (error) {
+    },
+    onError: (error, { view }) =>
       toast.error(
-        selectedView === "new"
-          ? t("Failed to create category: {error}", { error: (error as Error).message })
-          : t("Failed to update category: {error}", { error: (error as Error).message }),
-      );
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
-  }
+        view === "new"
+          ? t("Failed to create category: {error}", { error: error.message })
+          : t("Failed to update category: {error}", { error: error.message }),
+      ),
+  });
+  const saving = saveMutation.isPending;
 
-  async function deleteCategory() {
-    if (!selectedCategory || deleting) return;
-    const deletedID = selectedCategory.id;
-    dispatch({ type: "request/started", key: "delete" });
-    try {
-      await api.deleteTaskCategory(deletedID);
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) => api.deleteTaskCategory(id),
+    onSuccess: (_, deletedID) => {
       const next = categories.find((category) => category.id !== deletedID);
       if (next) dispatch({ type: "viewSelected", view: next.id, draftName: next.name });
       else dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
       toast.success(t("Category deleted; its tasks moved to Uncategorized"));
       dispatch({ type: "deleteDialogOpenChanged", open: false });
       onChanged();
-    } catch (error) {
-      toast.error(t("Failed to delete category: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "delete" });
-    }
+    },
+    onError: (error) => toast.error(t("Failed to delete category: {error}", { error: error.message })),
+  });
+  const deleting = deleteMutation.isPending;
+
+  const moveMutation = useMutation({
+    mutationFn: ({ task, category }: { task: Task; category: TaskCategory | null }) =>
+      api.updateTaskCategory(task.id, category?.id),
+    onSuccess: (_, { task, category }) => {
+      onTaskMoved(task.id, category);
+      toast.success(
+        t('Task #{id} moved to "{category}"', { id: task.id, category: category?.name ?? t("Uncategorized") }),
+      );
+    },
+    onError: (error) => toast.error(t("Failed to move task: {error}", { error: error.message })),
+  });
+  const movingTaskID = moveMutation.isPending ? moveMutation.variables.task.id : null;
+
+  function saveCategory() {
+    const name = draftName.trim();
+    if (!ready || !name || saving || selectedView === "uncategorized") return;
+    saveMutation.mutate({ view: selectedView, name });
   }
 
-  async function moveTask(task: Task, destination: string) {
-    if (movingTaskID) return;
+  function deleteCategory() {
+    if (!ready || !selectedCategory || deleting) return;
+    deleteMutation.mutate(selectedCategory.id);
+  }
+
+  function moveTask(task: Task, destination: string) {
+    if (!ready || movingTaskID) return;
     const category =
       destination === "uncategorized" ? null : (categories.find((item) => item.id === Number(destination)) ?? null);
     if (destination !== "uncategorized" && !category) {
@@ -3220,19 +3333,7 @@ function CategoryManagementSheet({
       return;
     }
     if (task.category_id === category?.id || (task.category_id == null && category == null)) return;
-
-    dispatch({ type: "dragChanged", patch: { movingTaskID: task.id } });
-    try {
-      await api.updateTaskCategory(task.id, category?.id);
-      onTaskMoved(task.id, category);
-      toast.success(
-        t('Task #{id} moved to "{category}"', { id: task.id, category: category?.name ?? t("Uncategorized") }),
-      );
-    } catch (error) {
-      toast.error(t("Failed to move task: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "dragChanged", patch: { movingTaskID: null } });
-    }
+    moveMutation.mutate({ task, category });
   }
 
   function handleDragStart(event: DragStartEvent) {
@@ -3250,7 +3351,7 @@ function CategoryManagementSheet({
     if (!destination.startsWith("category:")) return;
     const task = tasks.find((item) => item.id === taskID);
     if (!task) return;
-    void moveTask(task, destination.slice("category:".length));
+    moveTask(task, destination.slice("category:".length));
   }
 
   const saveLabel = saving ? t("Saving") : selectedView === "new" ? t("Create category") : t("Save changes");
@@ -3272,6 +3373,7 @@ function CategoryManagementSheet({
                 "Categories are used for task filtering and archiving; edits never affect task execution, and deletion moves tasks to Uncategorized.",
               )}
             </SheetDescription>
+            {readError}
           </SheetHeader>
           <DndContext
             sensors={sensors}
@@ -3299,7 +3401,7 @@ function CategoryManagementSheet({
                       name={t("Uncategorized")}
                       count={uncategorizedCount}
                       selected={selectedView === "uncategorized"}
-                      disabled={movingTaskID != null}
+                      disabled={!ready || movingTaskID != null}
                       onSelect={() => dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" })}
                     />
                     {categories.map((category) => (
@@ -3309,7 +3411,7 @@ function CategoryManagementSheet({
                         name={category.name}
                         count={category.task_count}
                         selected={selectedView === category.id}
-                        disabled={movingTaskID != null}
+                        disabled={!ready || movingTaskID != null}
                         onSelect={() => dispatch({ type: "viewSelected", view: category.id, draftName: category.name })}
                       />
                     ))}
@@ -3324,6 +3426,7 @@ function CategoryManagementSheet({
                       <Input
                         id="task-category-name"
                         value={draftName}
+                        disabled={saving && saveMutation.variables.view === selectedView}
                         onChange={(event) => {
                           if (selectedView === "new")
                             newCategoryDraft.current = event.target.value.trim() ? event.target.value : null;
@@ -3332,7 +3435,7 @@ function CategoryManagementSheet({
                         placeholder={t("e.g. External assessment")}
                         maxLength={80}
                         onKeyDown={(event) => {
-                          if (event.key === "Enter") void saveCategory();
+                          if (event.key === "Enter") saveCategory();
                         }}
                       />
                       <FieldDescription>
@@ -3352,14 +3455,11 @@ function CategoryManagementSheet({
                       <div className="flex flex-wrap items-end justify-between gap-2">
                         <div className="flex min-w-0 flex-col gap-1">
                           <FieldLabel>{selectedCategory ? t("Category tasks") : t("Uncategorized tasks")}</FieldLabel>
-                          <FieldDescription>
-                            {selectedCategory
-                              ? t("This category contains {count} tasks.", { count: visibleTasks.length })
-                              : t("{count} tasks are not yet categorized.", { count: visibleTasks.length })}
-                          </FieldDescription>
+                          <FieldDescription>{taskCountNote}</FieldDescription>
                         </div>
                       </div>
-                      {visibleTasks.length === 0 ? (
+                      {tasksError}
+                      {!tasksUnread && visibleTasks.length === 0 ? (
                         <Empty className="min-h-36 border">
                           <EmptyHeader>
                             <EmptyTitle>
@@ -3375,7 +3475,7 @@ function CategoryManagementSheet({
                               key={task.id}
                               task={task}
                               moving={movingTaskID === task.id}
-                              disabled={movingTaskID != null}
+                              disabled={!ready || movingTaskID != null}
                             />
                           ))}
                         </ItemGroup>
@@ -3393,7 +3493,7 @@ function CategoryManagementSheet({
                 type="button"
                 variant="destructive"
                 className="sm:me-auto"
-                disabled={saving || deleting}
+                disabled={!ready || saving || deleting}
                 onClick={() => dispatch({ type: "deleteDialogOpenChanged", open: true })}
               >
                 <Trash2Icon data-icon="inline-start" />
@@ -3404,11 +3504,7 @@ function CategoryManagementSheet({
               {t("Close")}
             </Button>
             {selectedView !== "uncategorized" && (
-              <Button
-                type="button"
-                disabled={!draftName.trim() || saving || deleting}
-                onClick={() => void saveCategory()}
-              >
+              <Button type="button" disabled={!ready || !draftName.trim() || saving || deleting} onClick={saveCategory}>
                 {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />}
                 {saveLabel}
               </Button>
@@ -3436,10 +3532,10 @@ function CategoryManagementSheet({
             <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={deleting}
+              disabled={deleting || !ready}
               onClick={(event) => {
                 event.preventDefault();
-                void deleteCategory();
+                deleteCategory();
               }}
             >
               {deleting && <Spinner data-icon="inline-start" />}
@@ -3454,12 +3550,18 @@ function CategoryManagementSheet({
 
 function CreateTaskSheet({
   tasks,
+  tasksUnread,
+  tasksError,
   categories,
+  categoriesError,
   onCreated,
   onCategoriesChanged,
 }: {
   tasks: Task[];
+  tasksUnread: boolean;
+  tasksError: React.ReactNode;
   categories: TaskCategory[];
+  categoriesError: React.ReactNode;
   onCreated: () => void;
   onCategoriesChanged: () => void;
 }) {
@@ -3487,11 +3589,8 @@ function CreateTaskSheet({
     turbo,
     credentials,
   } = form;
-  const { profiles, companies, workerMemoryProfiles } = state.options;
+  const { workerMemoryProfiles } = state.options;
   const { standardMiB, heavyMiB } = workerMemoryProfiles;
-  const { pending: creating } = state.requests.create;
-  // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
-  const { pending: uploading } = state.requests.upload;
   const { count: uploadCount } = state.upload;
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -3499,17 +3598,29 @@ function CreateTaskSheet({
   // Template controls unmount with the sheet content; keep their drafts here.
   const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
 
-  // load LLM profiles once for the create-task profile picker.
-  React.useEffect(() => {
-    api
-      .llmProfiles()
-      .then((next) => dispatch({ type: "profilesLoaded", profiles: next }))
-      .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
-    api
-      .companies()
-      .then((next) => dispatch({ type: "companiesLoaded", companies: next }))
-      .catch(() => dispatch({ type: "companiesLoaded", companies: [] }));
-  }, []);
+  const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
+  const profiles = profilesQuery.data ?? NO_PROFILES;
+  const companiesQuery = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies });
+  const companies = companiesQuery.data ?? NO_COMPANIES;
+  useReadState(queryKeys.llmProfiles(), { enabled: open, silent: true });
+  useReadState(queryKeys.companies(), { enabled: open, silent: true });
+
+  // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
+  const uploadMutation = useMutation({
+    mutationFn: ({ draftId, files }: { draftId: string; files: File[] }) => api.chatUpload("staging", draftId, files),
+    onSuccess: (r) =>
+      dispatch({
+        type: "filesUploaded",
+        manifestLines: r.attachments.map((a) => `- ${a.abs ?? a.path} (${formatBytes(a.size)})`),
+      }),
+    onError: (e) => toast.error(t("Upload failed: {error}", { error: e.message })),
+    onSettled: () => {
+      if (fileInputRef.current) fileInputRef.current.value = ""; // allow re-picking the same file
+      uploadMutation.reset();
+    },
+    gcTime: 0,
+  });
+  const uploading = uploadMutation.isPending;
 
   const verifyingHeavy = workerMemoryProfile === "heavy" && !workerMemoryProfiles.heavyAvailable;
   const capabilitySeq = React.useRef(0);
@@ -3539,29 +3650,46 @@ function CreateTaskSheet({
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
   // absolute paths to the description; the task's agents open them by path via Read/Bash.
-  async function pickFiles(files: FileList | null) {
+  function pickFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
     // crypto.randomUUID is only available in secure contexts (https/localhost); degrade when accessed via IP+http.
     if (!draftIdRef.current) {
       draftIdRef.current =
         globalThis.crypto?.randomUUID?.() ?? `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
     }
-    dispatch({ type: "request/started", key: "upload" });
-    try {
-      const r = await api.chatUpload("staging", draftIdRef.current, Array.from(files));
-      dispatch({
-        type: "filesUploaded",
-        manifestLines: r.attachments.map((a) => `- ${a.abs ?? a.path} (${formatBytes(a.size)})`),
-      });
-    } catch (e) {
-      toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "upload" });
-      if (fileInputRef.current) fileInputRef.current.value = ""; // allow re-picking the same file
-    }
+    uploadMutation.mutate({ draftId: draftIdRef.current, files: Array.from(files) });
   }
 
-  async function createTask() {
+  const createMutation = useMutation({
+    mutationFn: ({
+      input,
+    }: {
+      input: Parameters<typeof api.createTask>[0];
+      submitted: CreateTaskForm;
+      generation: number;
+    }) => api.createTask(input),
+    onSuccess: (_, { submitted, generation }) => {
+      toast.success(t("Task created"));
+      dispatch({ type: "taskCreated", submitted, reopened: generation !== capabilitySeq.current });
+      draftIdRef.current = "";
+      onCreated();
+    },
+    onError: (e, { input }) => {
+      toast.error(
+        e instanceof UnconfirmedTaskCreationError ? e.message : t("Create failed: {error}", { error: e.message }),
+      );
+      if (input.workerMemoryProfile === "heavy" && heavyDraftOpen.current) {
+        void refreshWorkerMemoryProfiles();
+      }
+    },
+    onSettled: () => {
+      createMutation.reset();
+    },
+    gcTime: 0,
+  });
+  const creating = createMutation.isPending;
+
+  function createTask() {
     if (creating || verifyingHeavy) return;
     const generation = capabilitySeq.current;
     if (!description.trim() || !goal.trim()) {
@@ -3572,11 +3700,12 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
-    dispatch({ type: "request/started", key: "create" });
-    try {
-      const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
-      const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
-      await api.createTask({
+    const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
+    const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
+    createMutation.mutate({
+      submitted: form,
+      generation,
+      input: {
         name: name.trim(),
         categoryId: categoryID,
         description: description.trim(),
@@ -3605,28 +3734,8 @@ function CreateTaskSheet({
             note: c.note?.trim() ?? "",
           }))
           .filter((c) => c.domain !== "" && c.username !== ""),
-      });
-      toast.success(t("Task created"));
-      dispatch({
-        type: "taskCreated",
-        submitted: form,
-        reopened: generation !== capabilitySeq.current,
-      });
-      draftIdRef.current = "";
-      onCreated();
-    } catch (e) {
-      toast.error(
-        e instanceof UnconfirmedTaskCreationError
-          ? e.message
-          : t("Create failed: {error}", { error: (e as Error).message }),
-      );
-      // Reopening may have verified the draft before this failure arrived.
-      if (workerMemoryProfile === "heavy" && heavyDraftOpen.current) {
-        void refreshWorkerMemoryProfiles();
-      }
-    } finally {
-      dispatch({ type: "request/finished", key: "create" });
-    }
+      },
+    });
   }
 
   return (
@@ -3693,6 +3802,7 @@ function CreateTaskSheet({
                 onCategoryCreated={onCategoriesChanged}
                 portalContainer={sheetContentRef}
               />
+              {categoriesError}
               <FieldDescription>
                 {t(
                   "Optional, single category; used for task list filtering and archiving, never affecting agent execution.",
@@ -3715,7 +3825,7 @@ function CreateTaskSheet({
                   type="file"
                   multiple
                   className="hidden"
-                  onChange={(e) => void pickFiles(e.target.files)}
+                  onChange={(e) => pickFiles(e.target.files)}
                 />
                 <Button
                   type="button"
@@ -3757,10 +3867,12 @@ function CreateTaskSheet({
               <FieldLabel htmlFor="source-tasks">{t("Linked tasks")}</FieldLabel>
               <SourceTaskPicker
                 tasks={tasks}
+                tasksUnread={tasksUnread}
                 value={sourceTaskIDs}
                 onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { sourceTaskIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
+              {tasksError}
               <FieldDescription>
                 {t(
                   "Link up to {count} tasks. Live, read-only inheritance of the selected tasks' persistent blackboards, asset scope, and related traffic; the new task writes to its own blackboard.",
@@ -3776,6 +3888,9 @@ function CreateTaskSheet({
                 onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { companyIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
+              {companiesQuery.isError && (
+                <ReadErrorNotice error={companiesQuery.error} onRetry={() => void companiesQuery.refetch()} />
+              )}
               <FieldDescription>
                 {t(
                   'On task creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
@@ -3807,6 +3922,9 @@ function CreateTaskSheet({
                 inputId="llm-profiles"
                 portalContainer={sheetContentRef}
               />
+              {profilesQuery.isError && (
+                <ReadErrorNotice error={profilesQuery.error} onRetry={() => void profilesQuery.refetch()} />
+              )}
               <FieldDescription>
                 {t(
                   "Reorder profiles to choose worker rotation order or failover priority. Saving the chain resets exhausted profiles.",

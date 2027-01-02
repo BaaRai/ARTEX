@@ -95,7 +95,6 @@ test("late creation success does not discard edits in this or a reopened drawer"
   const submitted = reduce([
     { type: "openChanged", open: true },
     { type: "formFieldChanged", patch: { name: "first" } },
-    { type: "request/started", key: "create" },
   ]);
   for (const reopen of [false, true]) {
     const next = reduce(
@@ -109,14 +108,12 @@ test("late creation success does not discard edits in this or a reopened drawer"
         { type: "workerMemoryProfilesLoaded", heavyAvailable: true },
         { type: "formFieldChanged", patch: { name: "next", workerMemoryProfile: "heavy" } },
         { type: "taskCreated", submitted: submitted.form },
-        { type: "request/finished", key: "create" },
       ],
       submitted,
     );
     assert.equal(next.open, true);
     assert.equal(next.form.name, "next");
     assert.equal(next.form.workerMemoryProfile, "heavy");
-    assert.equal(next.requests.create.pending, false);
   }
 });
 
@@ -143,7 +140,6 @@ test("capability loss after reopening only preserves user edits made since submi
     { type: "workerMemoryProfilesLoaded", heavyAvailable: true },
     { type: "formFieldChanged", patch: { name: "sent", workerMemoryProfile: "heavy" } },
     { type: "credentialAdded" },
-    { type: "request/started", key: "create" },
   ]);
   const reopened = reduce(
     [
@@ -177,7 +173,6 @@ test("undoing edits while creating leaves no submitted draft to send twice", () 
       type: "formFieldChanged",
       patch: { name: "First", goal: "demo", description: "sample", workerMemoryProfile: "heavy" },
     },
-    { type: "request/started", key: "create" },
   ]);
   for (const reopen of [false, true]) {
     const next = reduce(

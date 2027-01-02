@@ -1,12 +1,5 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
 import { setSlice } from "@/lib/reducers/slice";
-import type { AssetInterceptRuleInput, TaskCategory, TaskTemplate } from "@/lib/types";
+import type { AssetInterceptRuleInput, TaskTemplate } from "@/lib/types";
 
 export type TemplateDraft = {
   name: string;
@@ -19,8 +12,6 @@ export type TemplateDraft = {
 // TemplateSeed holds the initial values carried over from the creation form when using "Save as template".
 export type TemplateSeed = Pick<TemplateDraft, "description" | "goal" | "categoryID" | "interceptRules">;
 
-type TemplateRequest = "save" | "delete";
-
 /** Template being edited; `selectedID` null = a new template. */
 export type TemplateEditor = {
   selectedID: number | null;
@@ -29,14 +20,10 @@ export type TemplateEditor = {
 
 export type TaskTemplateManagerState = {
   editor: TemplateEditor;
-  categories: TaskCategory[];
   deleteOpen: boolean;
-  /** Errors are toasted; only `pending` is used. */
-  requests: Requests<TemplateRequest>;
 };
 
 export type TaskTemplateManagerAction =
-  | RequestAction<TemplateRequest>
   | { type: "managerOpened"; seed: TemplateSeed | null; templates: TaskTemplate[] }
   | { type: "templateSelected"; template: TaskTemplate }
   | { type: "newStarted" }
@@ -45,7 +32,6 @@ export type TaskTemplateManagerAction =
   | { type: "templateUpdated"; template: TaskTemplate; submitted: TemplateEditor }
   /** `templates` is the list from before the deletion. */
   | { type: "templateDeleted"; id: number; templates: TaskTemplate[] }
-  | { type: "categoriesLoaded"; categories: TaskCategory[] }
   | { type: "deleteOpenChanged"; open: boolean };
 
 export const emptyDraft = (): TemplateDraft => ({
@@ -68,9 +54,7 @@ export function templateDraft(template: TaskTemplate): TemplateDraft {
 
 export const initialTaskTemplateManagerState: TaskTemplateManagerState = {
   editor: { selectedID: null, draft: emptyDraft() },
-  categories: [],
   deleteOpen: false,
-  requests: createRequests(["save", "delete"]),
 };
 
 function edit(state: TaskTemplateManagerState, template: TaskTemplate | null): TaskTemplateManagerState {
@@ -86,9 +70,6 @@ export function taskTemplateManagerReducer(
   state: TaskTemplateManagerState,
   action: TaskTemplateManagerAction,
 ): TaskTemplateManagerState {
-  if (isRequestAction<TemplateRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "managerOpened":
       // Opening with a seed ("Save as template") starts a new template from it; otherwise edit the first template.
@@ -113,8 +94,6 @@ export function taskTemplateManagerReducer(
       const next = action.templates.find((template) => template.id !== action.id) ?? null;
       return { ...edit(state, next), deleteOpen: false };
     }
-    case "categoriesLoaded":
-      return { ...state, categories: action.categories };
     case "deleteOpenChanged":
       return setSlice(state, "deleteOpen", action.open);
   }
