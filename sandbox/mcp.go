@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -85,11 +86,29 @@ type MCPRequest struct {
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
-	// Capture carries the recording proxy CA/token while traffic capture is on,
-	// matching ExecRequest, so a task's MCP browser trusts the MITM CA.
+	// Capture carries the recording proxy CA/token while traffic capture is on.
+	// Use SetCaptureState(nil) to turn capture off. Omit the field to keep the current state.
 	Capture *ExecCapture `json:"capture,omitempty"`
 	// WorkerMemoryProfile selects the task's worker memory profile; empty is standard.
 	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
+	captureSet          bool
+}
+
+func (r MCPRequest) MarshalJSON() ([]byte, error) {
+	type wireRequest MCPRequest
+	if r.Capture != nil || !r.captureSet {
+		return json.Marshal(wireRequest(r))
+	}
+	return json.Marshal(struct {
+		wireRequest
+		Capture *ExecCapture `json:"capture"`
+	}{wireRequest: wireRequest(r)})
+}
+
+// SetCaptureState sends capture on or an explicit capture off.
+func (r *MCPRequest) SetCaptureState(capture *ExecCapture) {
+	r.Capture = capture
+	r.captureSet = true
 }
 
 type MCPTool struct {
@@ -126,12 +145,30 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, err.Error())
 		return
 	}
-	var req MCPRequest
+	var raw json.RawMessage
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, MCPMaxBytes))
-	d.DisallowUnknownFields() // In particular, image/command/env/mounts are not request fields.
-	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || !mcpNameRE.MatchString(req.Server) || (req.Method != "list" && req.Method != "call") || req.TimeoutMS < 1 || req.TimeoutMS > MaxTimeoutMS-10000 {
+	if d.Decode(&raw) != nil || d.Decode(new(any)) != io.EOF {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
+	}
+	var req MCPRequest
+	rd := json.NewDecoder(bytes.NewReader(raw))
+	rd.DisallowUnknownFields() // In particular, image/command/env/mounts are not request fields.
+	if rd.Decode(&req) != nil || !mcpNameRE.MatchString(req.Server) || (req.Method != "list" && req.Method != "call") || req.TimeoutMS < 1 || req.TimeoutMS > MaxTimeoutMS-10000 {
+		writeRunnerErr(w, 400, "invalid MCP request")
+		return
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		writeRunnerErr(w, 400, "invalid MCP request")
+		return
+	}
+	// The decoder matches field names in any letter case; do the same here.
+	for name := range fields {
+		if strings.EqualFold(name, "capture") {
+			req.captureSet = true
+			break
+		}
 	}
 	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture}
 	if err := ValidateExecRequest(&scope); err != nil {

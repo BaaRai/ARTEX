@@ -84,6 +84,41 @@ func TestMCPRouteRejectsRuntimeOverrides(t *testing.T) {
 	}
 }
 
+func TestMCPRouteRejectsInvalidCaptureState(t *testing.T) {
+	b := NewDockerBackend(DockerConfig{})
+	rs, _ := NewRunnerServer("token", "test", b)
+	r := httptest.NewRequest(http.MethodPost, "/v1/tasks/task/mcp", strings.NewReader(`{"server":"rea","method":"list","timeout_ms":1000,"capture":{"ca_cert_pem":"not a CA","token":"capture-token"}}`))
+	r.Header.Set("Authorization", "Bearer token")
+	w := httptest.NewRecorder()
+	rs.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid MCP scope") {
+		t.Fatalf("invalid capture: HTTP %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestMCPRoutePreservesExplicitCaptureOff(t *testing.T) {
+	for _, field := range []string{"capture", "Capture"} {
+		t.Run(field, func(t *testing.T) {
+			b := newFakeBackend()
+			rs, _ := NewRunnerServer("token", "test", b)
+			r := httptest.NewRequest(http.MethodPost, "/v1/tasks/task/mcp", strings.NewReader(`{"server":"rea","method":"list","timeout_ms":1000,"worker_memory_profile":"heavy","`+field+`":null}`))
+			r.Header.Set("Authorization", "Bearer token")
+			w := httptest.NewRecorder()
+			rs.Handler().ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("capture off: HTTP %d %s", w.Code, w.Body.String())
+			}
+			raw, _ := json.Marshal(b.lastMCPReq)
+			if !strings.Contains(string(raw), `"capture":null`) {
+				t.Fatalf("request = %s, want explicit capture off", raw)
+			}
+			if !strings.Contains(string(raw), `"worker_memory_profile":"heavy"`) {
+				t.Fatalf("request = %s, want heavy worker memory profile", raw)
+			}
+		})
+	}
+}
+
 func mcpFrame(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)

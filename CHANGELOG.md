@@ -309,6 +309,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **`probe_body_contract` reads empty lists and objects, and coverage epochs only move on what the operator changes.** An answer that adds `"tags":[]` or `"meta":{}` counted as the same answer, so a field that opens it was `IGNORED`. A candidate whose object was never sent (budget, rate limit, lost connection) was `IGNORED` too and is now `UNCLEAR`. A credential with spaces that an HTML page writes as `&#32;` or `&nbsp;` is redacted from the result. A worker that records the password of an account the operator declared without one no longer starts the coverage epochs again, and saving or deleting an account of the operator waits for a refresh that is under way, which could write the old epochs back over the reset.
 
+- **Sandbox MCP capture handoff is race-safe and fail-closed.** The panel reads the capture CA path and token as one locked snapshot and validates both before contacting the runner, without treating local validation failures as runner outages. MCP capture activation updates the proxy while preserving the existing worker container. MCP requests preserve the distinction between an omitted capture field and explicit `"capture": null`, so an omitted field keeps the current state while null turns capture off.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security

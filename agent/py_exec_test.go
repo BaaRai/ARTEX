@@ -1605,14 +1605,12 @@ func TestPyExecFollowsTheProxyOfEachCall(t *testing.T) {
 		}))
 		defer proxy.Close()
 		addr := strings.TrimPrefix(proxy.URL, "http://")
-		ca := filepath.Join(t.TempDir(), "ca.pem")
-		if err := os.WriteFile(ca, []byte("pem"), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		if f.sandbox {
+			ca, _ := captureTestCert(t, true)
+			caPath := writeCaptureTestFile(t, ca)
 			f.runner.proxy, f.runner.home = addr, os.Getenv("HOME")
 			SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: f.runner,
-				CaptureCACert: func() string { return ca }, CaptureToken: func() string { return "capture" }})
+				CaptureSnapshot: func() (string, string) { return caPath, "capture" }})
 		} else {
 			f.env = []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL}
 			SetPyExecCommand(func(args []string) (string, []string, error) { return "python3", withUserSite(args), nil })

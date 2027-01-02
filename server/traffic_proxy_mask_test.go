@@ -10,6 +10,25 @@ import (
 	"github.com/Autumn-27/artex/traffic"
 )
 
+func TestManagerProxyCaptureState(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	m := &Manager{traffic: tr, trafficOn: true}
+	caPath, token := m.ProxyCaptureState()
+	if caPath != tr.CACertPath() || token != tr.CaptureToken() {
+		t.Fatalf("capture on snapshot = (%q, %q), want recorder CA and token", caPath, token)
+	}
+	m.mu.Lock()
+	m.trafficOn = false
+	m.mu.Unlock()
+	if caPath, token := m.ProxyCaptureState(); caPath != "" || token != "" {
+		t.Fatalf("capture off snapshot = (%q, %q), want both empty", caPath, token)
+	}
+}
+
 // GET /api/traffic names the proxy agents use. With capture off that is the
 // global egress proxy, which may carry user:pass: it is masked as in
 // GET /api/settings. With capture on it is the local recording proxy, shown

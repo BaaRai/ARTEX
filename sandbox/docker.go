@@ -109,11 +109,12 @@ type DockerConfig struct {
 	ObserveDockerMemory bool
 }
 
-// captureRequest is the capture state one exec request asks for.
+// captureRequest is the capture state an Exec or MCP request asks for.
 type captureRequest struct {
-	on    bool
-	token string // ExecCapture.Token
-	caPEM string
+	on             bool
+	token          string // ExecCapture.Token
+	caPEM          string
+	preserveWorker bool // MCP uses its own container to trust the recording CA.
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
@@ -2183,7 +2184,7 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 	}
 	// A worker without the capture CA mount (created before the runner had a
 	// capture upstream) cannot trust the recording CA: replace it.
-	if tc.capture && tc.workerID != "" && !tc.workerCapture {
+	if capture != nil && !capture.preserveWorker && tc.capture && tc.workerID != "" && !tc.workerCapture {
 		if err := b.removeContainer(ctx, tc.workerID); err != nil {
 			return nil, err
 		}

@@ -98,15 +98,17 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	if err != nil {
 		return out, err
 	}
-	// The request's block rules and capture state are part of the proxy policy,
-	// as for Exec: a call without them would replace the task's proxy by one
-	// with no rule or no recording chain.
-	capture := req.Capture != nil
-	capReq := &captureRequest{}
-	if capture {
-		capReq.on = true
-		capReq.token = req.Capture.Token
-		capReq.caPEM = req.Capture.CACertPEM
+	// The request's block rules and capture state are part of the proxy policy.
+	// Leave the existing capture state in place when the field is absent.
+	var capReq *captureRequest
+	switch {
+	case req.Capture != nil:
+		capReq = &captureRequest{
+			on: true, token: req.Capture.Token, caPEM: req.Capture.CACertPEM,
+			preserveWorker: true,
+		}
+	case req.captureSet:
+		capReq = &captureRequest{}
 	}
 	var admitted taskAdmission
 	tc, err = b.ensureTaskStateCaptureAdmitted(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capReq, req.WorkerMemoryProfile, &admitted)
@@ -144,6 +146,7 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	// Capture state configured the container/proxy above; it must not travel
 	// further into the MCP bridge payload or child-process arguments.
 	req.Capture = nil
+	req.captureSet = false
 	req.WorkerMemoryProfile = "" // Runner-only metadata must not enlarge the bridge request.
 	cleanup := func(ctx context.Context) error {
 		tc.cleanupMu.Lock()
