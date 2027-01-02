@@ -499,6 +499,7 @@ type decoyRow struct {
 	bodyLen                       int
 	blank                         bool   // nothing but white space
 	body, bodyWithoutPath         uint64 // of the trimmed body
+	etag                          uint64 // of the ETag validator, 0 when absent
 	boilerplate                   bool   // a plain page addresses an AI agent
 	echoRisk                      bool
 	durationMS                    int64
@@ -513,7 +514,7 @@ func newDecoyRow(rec deceptionRecord, authority string) decoyRow {
 		id: rec.ID, taskID: rec.TaskID, host: rec.Host, method: rec.Method, authority: strings.Clone(authority),
 		path: deceptionRecordPath(rec), status: rec.Status, headers: newDecoyHeaders(rec.RespHeader),
 		bodyLen: len(rec.RespBody), echoRisk: rec.Facts.EchoRisk, durationMS: rec.Facts.DurationMS,
-		state: newStateFacts(rec),
+		etag: validatorEtagHash(rec.RespHeader), state: newStateFacts(rec),
 	}
 	named := map[string]bool{}
 	for _, h := range ExtractDeceptionRouteHintsAt(rec.RespBody, rec.RespHeader, rec.URL) {
@@ -752,11 +753,13 @@ func analyzeDeceptionGroup(records []decoyRow, marks map[string]string) (map[str
 	signals := unrenderedDecoySignals(records, prov, quar, active, edges, hostDisplay)
 	decoys, baseline := guessedDecoys(records)
 	signals = append(signals, guessedDecoySignals(records, decoys, baseline, quar, hostDisplay)...)
+	mirrored := mirroredValidatorDecoys(records)
+	signals = append(signals, mirroredValidatorSignals(records, mirrored, quar, hostDisplay)...)
 	var honeypot *PassiveSignal
 	if sig, ok := llmHoneypotSignal(records, hostDisplay); ok {
 		signals, honeypot = append(signals, sig), &sig
 	}
-	markExchanges(marks, records, decoys, honeypot)
+	markExchanges(marks, records, decoys, mirrored, honeypot)
 	return prov, quar, signals, baseline > 0
 }
 
