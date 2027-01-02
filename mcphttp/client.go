@@ -311,20 +311,53 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 
 // readLimitedLine reads one line, delimiter included, and refuses a line
 // longer than max. ReadString would buffer the whole line, and a legacy SSE
-// peer can withhold the newline.
+// peer can withhold the newline. Lines end on LF or CR per WHATWG HTML §9.2.5.
 func readLimitedLine(r *bufio.Reader, max int) (string, error) {
+	return readLimitedSSELine(r, max, nil)
+}
+
+// readLimitedSSELine reads one SSE line terminated by CR or LF without peeking
+// past a trailing CR (so a peer flushing a bare-CR event without closing the
+// stream never stalls waiting for a future byte). When skipLF is non-nil, a
+// trailing CR sets *skipLF so the next call consumes one optional leading LF
+// without synthesizing an artificial blank line.
+func readLimitedSSELine(r *bufio.Reader, max int, skipLF *bool) (string, error) {
 	if max < 0 {
 		max = 0
 	}
 	var b strings.Builder
 	for {
-		frag, err := r.ReadSlice('\n')
-		if len(frag) > max || b.Len() > max-len(frag) {
+		// Wait for one byte, then scan only what's already buffered. Asking
+		// for a full buffer could block on a peer that just flushed a CR.
+		if _, err := r.Peek(1); err != nil {
+			return b.String(), err
+		}
+		frag, _ := r.Peek(r.Buffered())
+		if skipLF != nil && *skipLF {
+			*skipLF = false
+			if frag[0] == '\n' {
+				r.Discard(1)
+				continue
+			}
+		}
+		if i := bytes.IndexByte(frag, '\n'); i >= 0 {
+			frag = frag[:i+1]
+		}
+		if i := bytes.IndexByte(frag, '\r'); i >= 0 {
+			frag = frag[:i+1]
+		}
+		if remaining := max - b.Len(); len(frag) > remaining {
+			r.Discard(remaining + 1)
 			return "", fmt.Errorf("mcp sse line exceeds %d bytes", max)
 		}
+		last := frag[len(frag)-1]
 		b.Write(frag)
-		if err == nil || !errors.Is(err, bufio.ErrBufferFull) || len(frag) == 0 {
-			return b.String(), err
+		r.Discard(len(frag))
+		if last == '\n' || last == '\r' {
+			if skipLF != nil {
+				*skipLF = last == '\r'
+			}
+			return b.String(), nil
 		}
 	}
 }
@@ -334,8 +367,9 @@ func readLimitedLine(r *bufio.Reader, max int) (string, error) {
 // follow carry the operator's headers, and a remote server must not be able to
 // retarget them.
 func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
+	var skipLF bool
 	for {
-		line, err := readLimitedLine(r, mcpMaxRPCBytes)
+		line, err := readLimitedSSELine(r, mcpMaxRPCBytes, &skipLF)
 		if err != nil {
 			return "", fmt.Errorf("mcp sse endpoint: %w", err)
 		}
@@ -366,25 +400,53 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 }
 
 func (c *Client) readLegacySSE(r *bufio.Reader) {
-	defer close(c.streamDone)
-	for {
-		line, err := readLimitedLine(r, mcpMaxRPCBytes)
-		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				select {
-				case c.streamErr <- err:
-				default:
-				}
-			}
+	defer func() {
+		if c.streamCancel != nil {
+			c.streamCancel()
+		}
+		if c.streamBody != nil {
+			_ = c.streamBody.Close()
+		}
+		close(c.streamDone)
+	}()
+	sendErr := func(err error) {
+		if err == nil || errors.Is(err, context.Canceled) {
 			return
 		}
-		line = strings.TrimRight(line, "\r\n")
-		if !strings.HasPrefix(line, "data:") {
-			continue
+		select {
+		case c.streamErr <- err:
+		default:
 		}
+	}
+	var dataBuf strings.Builder
+	hasData := false
+	appendData := func(line string) error {
+		chunk := strings.TrimPrefix(line, "data:")
+		chunk = strings.TrimPrefix(chunk, " ")
+		extra := len(chunk)
+		if hasData {
+			extra++
+		}
+		if extra > mcpMaxRPCBytes-dataBuf.Len() {
+			return fmt.Errorf("mcp sse payload exceeds %d bytes", mcpMaxRPCBytes)
+		}
+		if hasData {
+			dataBuf.WriteByte('\n')
+		}
+		dataBuf.WriteString(chunk)
+		hasData = true
+		return nil
+	}
+	flush := func() {
+		if !hasData {
+			return
+		}
+		payload := dataBuf.String()
+		dataBuf.Reset()
+		hasData = false
 		var response rpcResponse
-		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &response); err != nil || response.ID == 0 {
-			continue
+		if err := json.Unmarshal([]byte(payload), &response); err != nil || response.ID == 0 {
+			return
 		}
 		c.pendingMu.Lock()
 		ch := c.pending[response.ID]
@@ -392,6 +454,36 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 		c.pendingMu.Unlock()
 		if ch != nil {
 			ch <- &response
+		}
+	}
+	var skipLF bool
+	for {
+		line, err := readLimitedSSELine(r, mcpMaxRPCBytes, &skipLF)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				line = strings.TrimRight(line, "\r\n")
+				if strings.HasPrefix(line, "data:") {
+					if capErr := appendData(line); capErr != nil {
+						sendErr(capErr)
+						return
+					}
+				}
+				flush()
+			}
+			sendErr(err)
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			flush()
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		if capErr := appendData(line); capErr != nil {
+			sendErr(capErr)
+			return
 		}
 	}
 }
@@ -967,6 +1059,20 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	applyHeaders(req, c.headers)
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if ctx.Err() == nil && c.streamCtx != nil && c.streamCtx.Err() != nil {
+			if expectResp {
+				select {
+				case response := <-responseCh:
+					return response, nil
+				default:
+				}
+			}
+			select {
+			case streamErr := <-c.streamErr:
+				return nil, fmt.Errorf("mcp sse stream: %w", streamErr)
+			default:
+			}
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
