@@ -83,11 +83,17 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"AWS_WEB_IDENTITY_TOKEN_FILE":            "/var/run/secrets/token",
 		"AWS_ROLE_ARN":                           "arn:aws:iam::123456789012:role/test",
 	}
-	env := os.Environ()
+	// Not os.Environ(): the checks below look for the names anywhere in the block, so
+	// a variable of the host whose value contains one of them would fail the test.
+	env := []string{sealHelperEnv + "=1"}
+	for _, k := range []string{"PATH", "HOME", "TMPDIR"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
 	for k, v := range want {
 		env = append(env, k+"="+v)
 	}
-	env = append(env, sealHelperEnv+"=1")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSealedEnvironmentHandoff$")
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()

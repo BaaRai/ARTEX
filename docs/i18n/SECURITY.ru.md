@@ -1,8 +1,8 @@
 # Политика безопасности
 
-[English](SECURITY.md) · [Deutsch](SECURITY.de.md) · [日本語](SECURITY.ja.md) · [Русский](SECURITY.ru.md) · [简体中文](SECURITY.zh-CN.md)
+[English](../../SECURITY.md) · [Deutsch](SECURITY.de.md) · [日本語](SECURITY.ja.md) · [Русский](SECURITY.ru.md) · [简体中文](SECURITY.zh-CN.md)
 
-> Это перевод файла [SECURITY.md](SECURITY.md) на русский язык. В случае расхождений официальным источником является английская версия.
+> Это перевод файла [SECURITY.md](../../SECURITY.md) на русский язык. В случае расхождений официальным источником является английская версия.
 
 ## Поддерживаемые версии
 

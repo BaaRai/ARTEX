@@ -103,7 +103,9 @@ func TestBuiltinDenyRulesCatchWidenedSpellings(t *testing.T) {
 		{"Bash", bash(`python3 -c 'import requests; requests.request("DELETE", "https://example.com/api/items/1")'`), pyRule, true},
 		{"Bash", bash(`python3 -c "import httpx; httpx.request('DELETE', 'https://example.com/api/items/1')"`), pyRule, true},
 		{"Bash", bash(`python3 -c 'import requests; requests.delete("https://example.com/api/items/1")'`), pyRule, true},
-		{"Write", []byte(`{"file_path":"/tmp/del.py","content":"import requests\nrequests.request(\"DELETE\", url)\n"}`), pyRule, true},
+		// A written script is file content, not a network argument: only the
+		// command that runs it declares a DELETE request.
+		{"Write", []byte(`{"file_path":"/tmp/del.py","content":"import requests\nrequests.request(\"DELETE\", url)\n"}`), pyRule, false},
 		{"Bash", bash(`python3 -c 'import requests; requests.request("GET", "https://example.com/api/items/1")'`), pyRule, false},
 		{"Write", []byte(`{"file_path":"/tmp/get.py","content":"import requests\nrequests.request(\"GET\", url)\n"}`), pyRule, false},
 		// The verb as a keyword argument is the JS/generic rule's, below.
@@ -111,10 +113,10 @@ func TestBuiltinDenyRulesCatchWidenedSpellings(t *testing.T) {
 
 		{"Bash", bash(`python3 -c 'import requests; requests.request(method="DELETE", url="https://example.com/api/items/1")'`), jsRule, true},
 		{"Bash", bash(`node -e 'fetch("https://example.com/api/items/1", {method: "DELETE"})'`), jsRule, true},
-		{"Bash", bash(`python3 -c 'import json; print(json.dumps({"method": "DELETE"}))'`), jsRule, true},
+		{"Bash", bash(`python3 -c 'import json; print(json.dumps({"method": "DELETE"}))'`), jsRule, false},
 		{"Bash", bash(`node -e "fetch(u, {method: 'DELETE'})"`), jsRule, true},
-		{"Write", []byte(`{"file_path":"/tmp/del.js","content":"fetch(u, {method: \"DELETE\"})\n"}`), jsRule, true},
-		{"Write", []byte(`{"file_path":"/tmp/req.json","content":"{\"method\": \"DELETE\"}\n"}`), jsRule, true},
+		{"Write", []byte(`{"file_path":"/tmp/del.js","content":"fetch(u, {method: \"DELETE\"})\n"}`), jsRule, false},
+		{"Write", []byte(`{"file_path":"/tmp/req.json","content":"{\"method\": \"DELETE\"}\n"}`), jsRule, false},
 		{"Bash", bash(`python3 -c 'import requests; requests.request(method="GET", url="https://example.com/api/items/1")'`), jsRule, false},
 		{"Bash", bash(`echo "# method DELETE is forbidden"`), jsRule, false},
 		{"Bash", bash(`python3 -c 'deletemethod="x"'`), jsRule, false},

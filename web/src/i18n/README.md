@@ -51,6 +51,6 @@ neutral international Spanish used in security and IT tooling. It has the same
 interface-only scope.
 
 The German dictionary was translated from the English source keys and follows the
-terminology of the German documentation (`README.de.md`, `INSTALL.de.md`,
-`CONTRIBUTING.de.md`), including the informal du address. It has the same
+terminology of the German documentation (`docs/i18n/README.de.md`, `docs/i18n/INSTALL.de.md`,
+`docs/i18n/CONTRIBUTING.de.md`), including the informal du address. It has the same
 interface-only scope.

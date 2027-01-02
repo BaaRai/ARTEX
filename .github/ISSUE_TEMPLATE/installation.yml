@@ -7,8 +7,12 @@ body:
     attributes:
       value: |
         Thanks for the report. Read [INSTALL.md](https://github.com/BaaRai/ARTEX/blob/main/INSTALL.md)
-        first and try the matching troubleshooting section. Remove the setup token, passwords, API
-        keys and target data from every output you paste.
+        first and try the matching troubleshooting section.
+
+        **This issue is public.** Replace secrets (including setup and runner tokens, passwords
+        and API keys), private URLs, personal information and target data with `[REDACTED]`
+        in commands and output. Check screenshots and attachments too.
+        [Report vulnerabilities privately](https://github.com/BaaRai/ARTEX/security/advisories/new).
   - type: input
     id: os
     attributes:
@@ -52,7 +56,7 @@ body:
     id: error
     attributes:
       label: What happens
-      description: The exact error, the command that produced it, and what you expected.
+      description: Include the error and command with sensitive values removed, then describe what you expected.
       render: shell
     validations:
       required: true
@@ -60,13 +64,13 @@ body:
     id: ps
     attributes:
       label: docker compose ps
-      description: Paste the full output.
+      description: Paste only the relevant rows after removing sensitive values.
       render: shell
   - type: textarea
     id: logs
     attributes:
       label: docker compose logs --tail=120 artex
-      description: Remove the setup token, passwords, API keys and target data before pasting.
+      description: Share only the relevant log lines with sensitive values removed.
       render: shell
     validations:
       required: true
@@ -83,5 +87,5 @@ body:
       options:
         - label: I read INSTALL.md and tried the matching troubleshooting section.
           required: true
-        - label: I removed the setup token, passwords, API keys and target data from the logs.
+        - label: I checked the entire report, including attachments, and removed secrets, private URLs, personal information and target data.
           required: true

@@ -354,8 +354,9 @@ func addFindingTrafficTx(ctx context.Context, tx *sql.Tx, findingID int64, prepa
 		if _, err := tx.ExecContext(ctx, `UPDATE traffic_evidence_snapshots SET unreferenced_at=NULL WHERE id=$1`, item.Snapshot.ID); err != nil {
 			return err
 		}
+		note := utf8Clean(item.Ref.Note)
 		res, err := tx.ExecContext(ctx, `INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,note,position)
-VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingID, item.Snapshot.ID, item.Ref.Role, item.Ref.Note, position)
+VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingID, item.Snapshot.ID, item.Ref.Role, note, position)
 		if err != nil {
 			return err
 		}
@@ -580,6 +581,14 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	// The severity comes from the model as free text. Store recognized values in
 	// canonical form (for example, "Moderate" -> "medium"); the counters and
 	// min_severity notification filter compare stored values exactly.
+	in.VulnClass = utf8Clean(in.VulnClass)
+	in.Severity = utf8Clean(in.Severity)
+	in.Name = utf8Clean(in.Name)
+	in.Summary = utf8Clean(in.Summary)
+	in.Evidence = utf8Clean(in.Evidence)
+	in.Worker = utf8Clean(in.Worker)
+	in.Counterevidence = utf8Clean(in.Counterevidence)
+	in.ConfidenceRationale = utf8Clean(in.ConfidenceRationale)
 	in.Severity = NormalizeSeverity(in.Severity)
 	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
 	var cvssParsed *cvss.Vector
@@ -598,6 +607,7 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 		payloadMap["cvss_vector"] = in.CVSSVector
 	}
 	payload, _ := json.Marshal(payloadMap)
+	payload = jsonbClean(payload)
 	out := &RecordedFinding{}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
 VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {

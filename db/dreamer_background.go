@@ -298,7 +298,7 @@ func insertDreamerWritebacks(ctx context.Context, tx *sql.Tx, expID int64, write
 		normalized := ""
 		if wb.Kind == KindIntent {
 			summary, _ := wb.Payload["summary"].(string)
-			normalized = normalizeDreamerIntentSummary(summary)
+			normalized = normalizeDreamerIntentSummary(utf8Clean(summary))
 			// Deduplicate in Go with the same Unicode whitespace normalization on
 			// both sides. Best-effort: this is not serialized against a concurrent
 			// planner add_intent transaction, which can still race with a pass.
@@ -317,6 +317,7 @@ func insertDreamerWritebacks(ctx context.Context, tx *sql.Tx, expID int64, write
 		if err != nil {
 			return err
 		}
+		raw = jsonbClean(raw)
 		state := "open"
 		if wb.Kind == KindFact {
 			state = "confirmed"
