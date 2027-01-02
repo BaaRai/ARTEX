@@ -135,6 +135,7 @@ func TestScoutIntentViaAddIntent(t *testing.T) {
 		if !ok {
 			t.Fatalf("unexpected add_intent output: %q", text)
 		}
+		idStr = strings.SplitN(idStr, "\n", 2)[0]
 		id, err := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
 		if err != nil || id <= 0 {
 			t.Fatalf("parse intent id from %q: %v", text, err)

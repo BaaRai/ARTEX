@@ -214,11 +214,10 @@ func (t *ToolSet) checkIntentCapabilities(it intentItem) (warning string, err er
 		for _, raw := range it.Consumes {
 			if id := pid(raw); id > 0 {
 				if cp, closed := closedByID[id]; closed {
-					msg := fmt.Sprintf("intent consumes closed capability #%d (%s %s: %s)", id, cp.Verb, cp.Object, cp.CloseReason)
 					if capabilityStrictEnabled() {
-						return "", fmt.Errorf("%s", msg)
+						return "", fmt.Errorf("intent consumes closed capability #%d (%s %s: %s)", id, cp.Verb, cp.Object, cp.CloseReason)
 					}
-					warning = msg
+					warning = fmt.Sprintf("intent consumes closed capability #%d", id)
 				}
 			}
 		}
@@ -228,7 +227,7 @@ func (t *ToolSet) checkIntentCapabilities(it intentItem) (warning string, err er
 		if capabilityStrictEnabled() {
 			return "", fmt.Errorf("intent rejected: must declare at least one capability in gains")
 		}
-		slog.Warn("[capability] shadow flag on add_intent", "summary", it.Summary, "reason", msg)
+		slog.Warn("[capability] shadow flag on add_intent", "reason", "missing_gains")
 		if warning == "" {
 			warning = msg
 		}

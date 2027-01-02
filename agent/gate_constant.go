@@ -886,13 +886,12 @@ func (t *ToolSet) checkGateConstantIntent(it intentItem) (shadowWarn string, err
 		if hasBypass {
 			continue
 		}
-		msg := fmt.Sprintf("gate_constant fact #%d blocks another non-read-only intent on %s%s (%d identical HTTP %d responses): switch to a different hypothesis/surface or provide both reopen_reason and new_evidence",
-			n.ID, gp.Host, gp.Path, gp.SampleCount, gp.Status)
 		if strict {
-			return "", fmt.Errorf("%s", msg)
+			return "", fmt.Errorf("gate_constant fact #%d blocks another non-read-only intent on %s%s (%d identical HTTP %d responses): switch to a different hypothesis/surface or provide both reopen_reason and new_evidence",
+				n.ID, gp.Host, gp.Path, gp.SampleCount, gp.Status)
 		}
-		slog.Warn("[gate-constant] shadow flag on add_intent", "fact_id", n.ID, "host", gp.Host, "path", gp.Path, "summary", it.Summary)
-		return msg, nil
+		slog.Warn("[gate-constant] shadow flag on add_intent", "fact_id", n.ID)
+		return fmt.Sprintf("gate_constant fact #%d flags a non-read-only intent on a gated route", n.ID), nil
 	}
 	return "", nil
 }
