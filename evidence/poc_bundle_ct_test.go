@@ -22,4 +22,11 @@ func TestEvaluatePoCStepContentTypeBoundary(t *testing.T) {
 	if res := EvaluatePoCStep(space, ObservedHTTPResponse{ContentType: "text/html"}); res.Passed {
 		t.Fatalf("whitespace-only expectation accepted text/html: %+v", res)
 	}
+	if res := EvaluatePoCStep(space, ObservedHTTPResponse{}); res.Passed {
+		t.Fatalf("whitespace-only expectation accepted omitted Content-Type: %+v", res)
+	}
+	paramOnly := PoCStep{Expected: PoCAssertion{ContentTypePrefix: "; charset=utf-8"}}
+	if res := EvaluatePoCStep(paramOnly, ObservedHTTPResponse{}); res.Passed {
+		t.Fatalf("parameter-only expectation accepted omitted Content-Type: %+v", res)
+	}
 }
