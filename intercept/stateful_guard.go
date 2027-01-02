@@ -1228,6 +1228,17 @@ type shellVarUse struct {
 	// (a nested shell positional parameter or prefix assignment), so
 	// it is not a read of a parent shell variable of the same name.
 	local bool
+	// external marks a read, through a printed file, of a value
+	// supplied from outside the shell at parentDepth: the file
+	// retains the value it was written with, so the use does not
+	// keep alive an assignment of the same name made after the
+	// write in this shell.
+	external    bool
+	parentDepth int
+	// resolved marks an external use whose producing assignment
+	// was captured into the printed record, so no caller
+	// assignment is charged for it.
+	resolved bool
 }
 
 // collectParamRefs returns the shell variables expanded in the given
@@ -1380,6 +1391,12 @@ func callParamRefs(call *syntax.CallExpr, stmt *syntax.Stmt) []string {
 			if w := redirInlineWord(r); w != nil {
 				words = append(words, w)
 			}
+			if r.Op == syntax.WordHdoc && r.Word != nil {
+				// A here-string is stdin text, like a
+				// heredoc body: a variable it expands is
+				// read by the statement.
+				words = append(words, r.Word)
+			}
 		}
 	}
 	return collectParamRefs(words...)
@@ -1499,7 +1516,11 @@ func droppedHostSegments(segments []hostTextSegment, uses []shellVarUse) []bool 
 					(seg.temporary && use.pos > seg.pos) {
 					continue
 				}
-				if use.skipped {
+				if use.skipped || use.external {
+					// An external use reads a printed
+					// file's earlier value, not this
+					// assignment, so it does not keep
+					// the segment alive either.
 					skippedUse = true
 				} else {
 					otherUse = true
@@ -1520,11 +1541,30 @@ func droppedHostSegments(segments []hostTextSegment, uses []shellVarUse) []bool 
 // read that follows an unconditional plain assignment in this shell
 // reads the assigned value, not the outer one, so it is not reported;
 // reads before such an assignment, and reads reachable on a path
-// without one (the assignment is conditional), still are.
-func shellUseSummary(segments []hostTextSegment, uses []shellVarUse, dropped []bool) (skippedOnly, other map[string]bool) {
+// without one (the assignment is conditional), still are. An
+// external printed-file read whose value came from outside an
+// ancestor shell is reported separately with that depth, so the
+// ancestor does not keep alive an assignment made after the write;
+// one whose value may come from the immediate caller is an ordinary
+// read of the caller's variable.
+func shellUseSummary(segments []hostTextSegment, uses []shellVarUse, dropped []bool, depth int) (skippedOnly, other map[string]bool, externalOther map[string]int) {
 	skipped := map[string]bool{}
 	other = map[string]bool{}
+	externalOther = map[string]int{}
 	for _, use := range uses {
+		if use.external {
+			if use.resolved {
+				continue
+			}
+			if use.parentDepth < depth {
+				if prev, ok := externalOther[use.name]; !ok || use.parentDepth < prev {
+					externalOther[use.name] = use.parentDepth
+				}
+			} else {
+				other[use.name] = true
+			}
+			continue
+		}
 		if use.local {
 			continue
 		}
@@ -1554,10 +1594,12 @@ func shellUseSummary(segments []hostTextSegment, uses []shellVarUse, dropped []b
 	skippedOnly = map[string]bool{}
 	for name := range skipped {
 		if !other[name] {
-			skippedOnly[name] = true
+			if _, external := externalOther[name]; !external {
+				skippedOnly[name] = true
+			}
 		}
 	}
-	return skippedOnly, other
+	return skippedOnly, other, externalOther
 }
 
 // commandMatchesMutatingHTTP evaluates whether one parsed shell simple command
@@ -1684,7 +1726,9 @@ func commandMatchesMutatingHTTPTexts(prog string, rest []callWord, shallow, flag
 }
 
 // readingMutatesHTTP reports whether one reading of a statement behind a wrapper
-// sends a mutating request, itself or through adb shell, sh -c or eval.
+// sends a mutating request, itself or through adb shell, sh -c or eval. A
+// converted reading is judged by its own command text, not the wrapper
+// statement, so a printed request in another reading cannot charge it.
 func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
 	_, mutating := readingHTTPAction(r, shallow, stmt, depth, budget)
 	return mutating
@@ -1703,8 +1747,13 @@ func readingHTTPAction(r wrappedCommand, shallow string, stmt *syntax.Stmt, dept
 		// option values in the statement text are not the
 		// child's flags, so the flag checks read the rendered
 		// reading. The override and raw-request checks keep
-		// the whole statement.
+		// the whole statement. A command-text reading is
+		// judged in its own context instead: the statement is
+		// not its syntax, so it supplies neither.
 		shallow = r.text
+		if r.commandText {
+			rawText, stmt = r.text, nil
+		}
 	}
 	if r.prog == "adb" {
 		isShell, remote := adbShellRemoteWords(r.rest)
@@ -1959,11 +2008,508 @@ func tableBodyOptionMutating(opts commandOptionSet, bodyShorts string, rest []ca
 	return false
 }
 
+// rawHTTPTransportProgs send whatever request text reaches their stdin
+// over a raw connection, so printed request text piped to one is a real
+// request even though no HTTP client program appears.
+var rawHTTPTransportProgs = strSet("nc", "ncat", "netcat", "socat", "openssl")
+
+// payloadMayRunHTTPClient reports whether command text that could not be
+// classified (the nesting depth ran out) may still run an HTTP client, a
+// script interpreter or a raw HTTP transport, looking through converted
+// ssh, gdb and make readings, nested shells, and find or parallel
+// children. It is a shallow scan, not a classification: printed text, an
+// opaque command-text invocation with no explicit command, a local-only
+// HTTPie request, a sqlmap direct database connection, an adb deeplink
+// and a direct Android command do not count.
+func payloadMayRunHTTPClient(payload string, nesting int) bool {
+	if nesting > 8 {
+		return true
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(payload), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	var checkWords func(words []callWord) bool
+	checkWords = func(words []callWord) bool {
+		readings, incomplete := unwrapReadings(words)
+		if incomplete {
+			return true
+		}
+		for _, r := range readings {
+			if r.text != "" {
+				if payloadMayRunHTTPClient(r.text, nesting+1) {
+					return true
+				}
+				continue
+			}
+			prog := strings.ToLower(wrapperProgramBase(r.prog))
+			switch {
+			case prog == "echo" || prog == "printf" || r.commandText ||
+				isDirectAndroidCommand(r.prog, r.rest):
+				continue
+			case prog == "adb":
+				isShell, remote := adbShellRemoteWords(r.rest)
+				if isShell && payloadMayRunHTTPClient(joinRemoteWords(remote), nesting+1) {
+					return true
+				}
+				continue
+			case prog == "find" || prog == "parallel":
+				var children []execChild
+				if prog == "find" {
+					children = findExecChildren(r.rest)
+				} else {
+					children = parallelChildren(r.rest)
+				}
+				for _, child := range children {
+					if checkWords(child.words) {
+						return true
+					}
+				}
+				continue
+			}
+			if inner, _, ok := extractShellDashCParts(r.prog, r.rest); ok {
+				if payloadMayRunHTTPClient(inner, nesting+1) {
+					return true
+				}
+				continue
+			}
+			if inner, ok := extractEvalPayload(r.prog, r.rest); ok {
+				if payloadMayRunHTTPClient(inner, nesting+1) {
+					return true
+				}
+				continue
+			}
+			if httpieClientProgs[prog] {
+				if mut, localOnly := httpieArgsMutating(prog, r.rest); localOnly && !mut {
+					continue
+				}
+			}
+			if (prog == "sqlmap" || prog == "sqlmap.py") && sqlmapDirectMode(r.rest) {
+				continue
+			}
+			if httpClientProgs[prog] || isScriptInterpreter(prog) ||
+				rawHTTPTransportProgs[prog] {
+				return true
+			}
+		}
+		return false
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		found = checkWords(words)
+		return !found
+	})
+	return found
+}
+
+// payloadClientHosts collects the hosts a depth-exhausted payload's
+// HTTP clients name, including a bare HTTPie host with no scheme
+// (https target.lab.local/api name=x), which text host extraction
+// alone misses. It mirrors payloadMayRunHTTPClient's shallow scan.
+func payloadClientHosts(payload string, nesting int) []string {
+	if nesting > 8 {
+		return nil
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(payload), "")
+	if err != nil {
+		return nil
+	}
+	var hosts []string
+	add := func(h string) { hosts = appendUniqueStrings(hosts, h) }
+	var checkWords func(words []callWord)
+	checkWords = func(words []callWord) {
+		readings, _ := unwrapReadings(words)
+		for _, r := range readings {
+			if r.text != "" {
+				for _, h := range payloadClientHosts(r.text, nesting+1) {
+					add(h)
+				}
+				continue
+			}
+			prog := strings.ToLower(wrapperProgramBase(r.prog))
+			switch {
+			case prog == "echo" || prog == "printf" || r.commandText ||
+				isDirectAndroidCommand(r.prog, r.rest):
+				continue
+			case prog == "adb":
+				if isShell, remote := adbShellRemoteWords(r.rest); isShell {
+					for _, h := range payloadClientHosts(joinRemoteWords(remote), nesting+1) {
+						add(h)
+					}
+				}
+				continue
+			case prog == "find" || prog == "parallel":
+				var children []execChild
+				if prog == "find" {
+					children = findExecChildren(r.rest)
+				} else {
+					children = parallelChildren(r.rest)
+				}
+				for _, child := range children {
+					checkWords(child.words)
+				}
+				continue
+			}
+			if inner, _, ok := extractShellDashCParts(r.prog, r.rest); ok {
+				for _, h := range payloadClientHosts(inner, nesting+1) {
+					add(h)
+				}
+				continue
+			}
+			if inner, ok := extractEvalPayload(r.prog, r.rest); ok {
+				for _, h := range payloadClientHosts(inner, nesting+1) {
+					add(h)
+				}
+				continue
+			}
+			if !httpClientProgs[prog] && !isScriptInterpreter(prog) &&
+				!rawHTTPTransportProgs[prog] {
+				continue
+			}
+			extractHostsFromText(joinRemoteWords(r.rest), add)
+			if httpieClientProgs[prog] {
+				if host := httpieURLHost(r.rest); host != "" {
+					add(host)
+				}
+			}
+		}
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		checkWords(words)
+		return true
+	})
+	return hosts
+}
+
+// httpieURLHost returns the host of an HTTPie invocation's URL
+// positional, which may carry no scheme. Options and an explicit
+// method positional are skipped in HTTPie's own grammar.
+func httpieURLHost(rest []callWord) string {
+	var positionals []string
+	endOfOptions := false
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
+		if endOfOptions || !w.Literal {
+			positionals = append(positionals, commandWordText(w))
+			continue
+		}
+		tok := w.Value
+		switch {
+		case tok == "--":
+			endOfOptions = true
+		case strings.HasPrefix(tok, "--"):
+			name, _, hasValue := strings.Cut(tok[2:], "=")
+			if httpieLongValueOptions[name] && !hasValue && i+1 < len(rest) {
+				i++
+			}
+		case len(tok) > 1 && tok[0] == '-':
+			for j := 1; j < len(tok); j++ {
+				if strings.IndexByte("aops", tok[j]) < 0 {
+					continue
+				}
+				if j == len(tok)-1 && i+1 < len(rest) {
+					i++
+				}
+				break
+			}
+		default:
+			positionals = append(positionals, tok)
+		}
+	}
+	if len(positionals) == 0 {
+		return ""
+	}
+	urlTok := positionals[0]
+	if len(positionals) >= 2 && httpieMethodLike(urlTok) {
+		urlTok = positionals[1]
+	}
+	if _, rest, ok := strings.Cut(urlTok, "://"); ok {
+		urlTok = rest
+	}
+	if _, rest, ok := strings.Cut(urlTok, "@"); ok {
+		urlTok = rest
+	}
+	host, _, _ := strings.Cut(urlTok, "/")
+	host, _, _ = strings.Cut(host, "?")
+	host, _, _ = strings.Cut(host, "#")
+	if host == "" || strings.HasPrefix(host, ":") {
+		return "localhost"
+	}
+	if name, port, ok := strings.Cut(host, ":"); ok && isAllDigits(port) {
+		host = name
+	}
+	if strings.ContainsAny(host, "$*?[=<> \t\"'") {
+		return ""
+	}
+	return host
+}
+
+// convertedReadingAction classifies one converted reading in its own
+// context: the hosts its command names, whether it mutates, and the
+// variables it reads through a real request (otherVars) or only through a
+// skipped, printed one (skippedVars). A printed request names no host, so
+// it records no baseline and requires none. The non-HTTP exclusions of
+// classifyShellCommand apply here too: a local-only HTTPie request, a
+// sqlmap direct database connection, an adb deeplink and a direct Android
+// command name no HTTP host, while an adb shell HTTP client keeps its
+// hosts and mutation.
+func convertedReadingAction(r wrappedCommand, depth int, ctx shellClassifyContext) (hosts []string, mutating bool, otherVars, skippedVars map[string]bool, externalVars []printedVarUse) {
+	budget := ctx.budget
+	if payload, payloadIdx, ok := extractShellDashCParts(r.prog, r.rest); ok {
+		// The words after the payload are the $0 name and the
+		// positional arguments supplied to the nested shell. A
+		// host supplied that way never appears in the payload
+		// text, so it is collected from the supplied word the
+		// payload reads through a real request, and dropped
+		// when only a printed request reads it.
+		supplied := r.rest[payloadIdx+1:]
+		subHosts, subMut, _, parsed, subIncomplete, subSkippedOnly, subOther, subExternal, _ := classifyShellCommandCtx(payload, depth+1, ctx)
+		if !parsed {
+			if depth+1 > 3 && strings.TrimSpace(payload) != "" {
+				// The classification depth ran out with
+				// command text still unclassified. That
+				// is not a confirmed read: the text
+				// check misses an implicit HTTPie body
+				// item, so a payload that may run an
+				// HTTP client fails closed as a possible
+				// mutation of the hosts it names, like
+				// the non-converted fallback. Printed
+				// text, an opaque command with no
+				// explicit command, and the local-only
+				// and direct-database exclusions keep
+				// their verdict and name no host.
+				if textMatchesMutatingHTTP(r.text) || payloadMayRunHTTPClient(payload, 0) {
+					extractHostsFromText(r.text, func(h string) { hosts = append(hosts, h) })
+					hosts = appendUniqueStrings(hosts, payloadClientHosts(payload, 0)...)
+					return hosts, true, nil, nil, nil
+				}
+				skipped := map[string]bool{}
+				for _, name := range envParamRefs(r.rest...) {
+					skipped[name] = true
+				}
+				for _, w := range r.rest {
+					for _, name := range collectParamRefs(w.word) {
+						skipped[name] = true
+					}
+				}
+				return nil, false, nil, skipped, nil
+			}
+			extractHostsFromText(r.text, func(h string) { hosts = append(hosts, h) })
+			return hosts, textMatchesMutatingHTTP(r.text), nil, nil, nil
+		}
+		subMut = subMut || subIncomplete
+		hosts = subHosts
+		otherVars = map[string]bool{}
+		skippedVars = map[string]bool{}
+		addSupplied := func(name string, target map[string]bool, collect bool) bool {
+			var words []callWord
+			switch {
+			case name == "@" || name == "*":
+				if len(supplied) > 1 {
+					words = supplied[1:]
+				}
+			case isPositionalName(name):
+				if n, err := strconv.Atoi(name); err == nil && n < len(supplied) {
+					words = supplied[n : n+1]
+				}
+			default:
+				return false
+			}
+			for _, w := range words {
+				if collect {
+					extractHostsFromText(commandWordText(w), func(h string) { hosts = append(hosts, h) })
+				}
+				for _, ref := range envParamRefs(w) {
+					target[ref] = true
+				}
+				for _, ref := range collectParamRefs(w.word) {
+					target[ref] = true
+				}
+			}
+			return true
+		}
+		for name := range subOther {
+			if !addSupplied(name, otherVars, true) {
+				otherVars[name] = true
+			}
+		}
+		for name := range subSkippedOnly {
+			if !addSupplied(name, skippedVars, false) {
+				skippedVars[name] = true
+			}
+		}
+		for name, parentDepth := range subExternal {
+			externalVars = append(externalVars, printedVarUse{name: name, parentDepth: parentDepth})
+		}
+		return hosts, subMut, otherVars, skippedVars, externalVars
+	}
+	vars := map[string]bool{}
+	for _, name := range envParamRefs(r.rest...) {
+		vars[name] = true
+	}
+	for _, w := range r.rest {
+		for _, name := range collectParamRefs(w.word) {
+			vars[name] = true
+		}
+	}
+	if r.prog == "echo" || r.prog == "printf" || isCommandTextProg(r.prog) || isDirectAndroidCommand(r.prog, r.rest) {
+		// Printed text, a command-text invocation with no
+		// explicit command (its destination is not a host),
+		// and a direct Android command send no HTTP request.
+		return nil, false, nil, vars, nil
+	}
+	if r.prog == "adb" {
+		isShell, remote := adbShellRemoteWords(r.rest)
+		if !isShell {
+			return nil, false, nil, vars, nil
+		}
+		subHosts, subMut, httpClient := adbShellHTTPAction(remote, depth+1, budget)
+		if !httpClient {
+			return nil, false, nil, vars, nil
+		}
+		return subHosts, subMut, vars, nil, nil
+	}
+	mutating = commandMatchesMutatingHTTP(r.prog, r.rest, r.text, nil, depth, budget)
+	if (strings.EqualFold(r.prog, "sqlmap") || strings.EqualFold(r.prog, "sqlmap.py")) &&
+		sqlmapDirectMode(r.rest) && !mutating {
+		return nil, false, nil, vars, nil
+	}
+	if httpieClientProgs[strings.ToLower(r.prog)] {
+		if mut, localOnly := httpieArgsMutating(strings.ToLower(r.prog), r.rest); localOnly && !mut {
+			return nil, false, nil, vars, nil
+		}
+	}
+	extractHostsFromText(r.text, func(h string) { hosts = append(hosts, h) })
+	// A direct inferior (gdb --args curl -K -) reads its request
+	// from the files and stdin its own options name, in the
+	// filesystem context the caller resolved for it.
+	inputHosts, inputVars, inputExternalVars := consumeReadingInputs(ctx, r.prog, r.rest, mutating)
+	hosts = append(hosts, inputHosts...)
+	for _, name := range inputVars {
+		vars[name] = true
+	}
+	// A converted shell or interpreter inferior reading its
+	// script from stdin (gdb --args sh < script, an ssh remote
+	// python3 fed a printed script) runs that script exactly as
+	// a direct invocation does, so its stdin text is classified
+	// as script source in this reading's filesystem context: a
+	// GET in the script keeps its host for baseline credit, a
+	// POST charges it, and a print-only script names nothing.
+	// Possible script contents charge only a mutation they may
+	// make, never a read-only baseline.
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	stdinScript := false
+	switch {
+	case isShellWrapper(prog):
+		inv := parseShellInvocation(prog, r.rest)
+		stdinScript = inv.stdinScript && !inv.exits
+	case isScriptInterpreter(prog):
+		inv := parseInterpreterInvocation(prog, r.rest)
+		stdinScript = (inv.stdinScript || inv.loopStdin) && !inv.exits && !inv.hasCode
+	}
+	if stdinScript {
+		scriptCtx := shellClassifyContext{
+			conditional: ctx.conditional, budget: budget,
+		}
+		if ctx.files != nil {
+			scriptCtx.files = ctx.files.clone()
+		}
+		if ctx.stdinText != "" {
+			scriptHosts, scriptMut, request := classifyScriptText(prog, ctx.stdinText, depth, scriptCtx)
+			if request {
+				hosts = append(hosts, scriptHosts...)
+				for _, name := range ctx.stdinVars {
+					vars[name] = true
+				}
+				inputExternalVars = append(inputExternalVars, ctx.stdinExternalVars...)
+				if scriptMut {
+					mutating = true
+				}
+				if ctx.stdinConsumed != nil {
+					*ctx.stdinConsumed = true
+				}
+			}
+		}
+		if ctx.stdinPossibleText != "" {
+			possibleCtx := scriptCtx
+			possibleCtx.conditional = true
+			possibleHosts, possibleMut, possibleRequest := classifyScriptText(prog, ctx.stdinPossibleText, depth, possibleCtx)
+			if possibleRequest && possibleMut {
+				hosts = append(hosts, possibleHosts...)
+				for _, name := range ctx.stdinPossibleVars {
+					vars[name] = true
+				}
+				inputExternalVars = append(inputExternalVars, ctx.stdinPossibleExternalVars...)
+				mutating = true
+			}
+		}
+		if ctx.files.textOverflow() {
+			// Capped script text is uninspected past the
+			// cap, and a record whose budget ran out
+			// before it was printed keeps its hosts with
+			// no text at all: keep the hosts its full
+			// contents named and fail closed as a
+			// possible mutation, since this verdict
+			// carries no separate incomplete flag.
+			hosts = append(hosts, ctx.stdinHosts...)
+			hosts = append(hosts, ctx.stdinPossibleHosts...)
+			for _, name := range ctx.stdinVars {
+				vars[name] = true
+			}
+			for _, name := range ctx.stdinPossibleVars {
+				vars[name] = true
+			}
+			inputExternalVars = append(inputExternalVars, ctx.stdinExternalVars...)
+			inputExternalVars = append(inputExternalVars, ctx.stdinPossibleExternalVars...)
+			mutating = true
+		}
+	}
+	if ctx.files != nil {
+		for _, file := range outputFileNames(r.prog, r.rest) {
+			ctx.files.outputOverwrite(file)
+		}
+	}
+	return hosts, mutating, vars, nil, inputExternalVars
+}
+
 // clientMutatesHTTP reports whether words, a command line found in a script,
-// may run an HTTP client that sends a mutating request.
+// may run an HTTP client that sends a mutating request. A converted reading
+// carries its own command text, so that text is classified as the shell
+// command it runs: an ssh, gdb or make payload is a sh reading, not an HTTP
+// client, and an HTTP-client-only check would miss its POST. When the text
+// does not parse, the conservative text check decides.
 func clientMutatesHTTP(words []callWord, text string, depth int, budget *runnerExpansionBudget) bool {
 	readings, incomplete := unwrapReadings(words)
 	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
+		if r.commandText && r.text != "" {
+			// A converted command is judged as the shell text
+			// it is, in its own context.
+			if _, mut, _, parsed, incomplete, _, _, _ := classifyShellCommandWithBudget(r.text, depth+1, budget); parsed {
+				return mut || incomplete
+			}
+			return textMatchesMutatingHTTP(r.text)
+		}
 		// The flag checks read the unwrapped client's own words,
 		// joined without quoting: a wrapper option value in the
 		// group text is not a client flag, while a concatenated
@@ -2263,7 +2809,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 		if len(fields) > 0 {
 			words := make([]callWord, len(fields))
 			for i, f := range fields {
-				words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
+				words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f), rendered: true, raw: true}
 			}
 			if clientMutatesHTTP(words, lit, depth+1, budget) {
 				return true
@@ -2278,7 +2824,7 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int, budget *r
 			continue
 		}
 		firstTok := canonicalWrapperProg(strings.ToLower(path.Base(first)))
-		if !httpClientProgs[firstTok] && !isCommandWrapperName(firstTok) {
+		if !httpClientProgs[firstTok] && !isCommandWrapperName(firstTok) && !isCommandTextProg(firstTok) {
 			continue
 		}
 		group := []callWord{{Value: first, Literal: true}}
@@ -3041,6 +3587,10 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 // wrappedCommand is one reading of a command line that starts with wrappers: the
 // program, its arguments, and the words in front of it, which are the wrappers
 // with their options and assignments, those from an env -S string included.
+// text is the reading's own command text when it was converted from a
+// program that carries its command as text (ssh, gdb, make), and
+// commandText marks such a reading, including one whose invocation carried
+// no explicit command and so has no host of its own.
 type wrappedCommand struct {
 	prog           string
 	rest, wrappers []callWord
@@ -3056,13 +3606,28 @@ type wrappedCommand struct {
 	// still holds their own options, whose values (a setenv note, a
 	// session name, the loader's --argv0 value) are not the child's
 	// flags, so flag checks read this instead. Host attribution
-	// keeps the statement text.
+	// keeps the statement text. A command-text reading carries its
+	// converted command text here instead, as the struct comment
+	// above describes.
 	text string
+	// commandText marks a reading converted from ssh, gdb or make,
+	// including one whose invocation carried no explicit command.
+	commandText bool
 	// progExpands reports that the program word holds a live
 	// expansion, as opposed to quoted text that merely spells one.
 	// An env -S ${NAME} the env process expands counts too: the
 	// program is only known when it runs either way.
 	progExpands bool
+	// remote marks a command that runs on another filesystem (an
+	// ssh remote command), so local printed files do not describe
+	// the files it opens. Only its stdin crosses from here.
+	remote bool
+	// dir is the directory a converted gdb or make reading runs
+	// in (its --cd or -C option), resolved against the caller's
+	// directory by the caller; dirUnknown marks a directory only
+	// known when the command runs.
+	dir        string
+	dirUnknown bool
 }
 
 // maxRunnerExpansions bounds how deeply runner command lines nest
@@ -3104,14 +3669,19 @@ func (b *runnerExpansionBudget) enter() (done func(), ok bool) {
 }
 
 // queuedReading is one command line waiting to be unwrapped, with
-// whether a launcher supplied it. A queued launcher reading (the
-// second subcommand of a chained tmux sequence) must keep that mark:
+// whether a launcher supplied it and the command text it was
+// converted from, if any. A queued launcher reading (the second
+// subcommand of a chained tmux sequence) must keep that mark:
 // dequeued without it, its rendered text stays empty and its flag
 // checks read the whole statement, where a launcher option value
 // such as a window name can look like the child's flags.
 type queuedReading struct {
-	words    []callWord
-	launcher bool
+	words      []callWord
+	launcher   bool
+	text       string
+	remote     bool
+	dir        string
+	dirUnknown bool
 }
 
 // unwrapReadings returns every command the words may run. There is more than one
@@ -3160,9 +3730,11 @@ func braceTruncatedDropped(before []callWord, after ...[]callWord) bool {
 }
 
 // unwrapWrapperWords returns the first reading of words, and the command lines
-// the other readings start from. truncated reports that more were left out.
+// the other readings start from. truncated reports that more were left out,
+// including command text extraction that ran out of budget before producing
+// any reading.
 func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queuedReading, truncated bool) {
-	words := queued.words
+	words, text := queued.words, queued.text
 	// Rendered text arrives as whitespace fragments with quote syntax
 	// still on; regroup it into the argv the shell passes before any
 	// dispatch, so a quoted tmux payload is one argument again.
@@ -3176,13 +3748,25 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 	// become wrappers.
 	var prefix []callWord
 	launcher := queued.launcher
+	remote := queued.remote
+	dir, dirUnknown := queued.dir, queued.dirUnknown
 	defer func() {
 		cmd.wrappers = prefix
 		cmd.runnerShell = len(words) > 0 && words[0].runnerShell
 		cmd.progExpands = len(words) > 0 && (words[0].expands || words[0].envExpands)
-		if launcher || len(prefix) > 0 {
+		// A converted command text is the reading's own context
+		// and wins over a wrapper or launcher rendering of the
+		// same reading: the payload text is what the program
+		// runs, quotes and all, where the rendering re-quotes
+		// its words.
+		cmd.text = text
+		if cmd.text == "" && (launcher || len(prefix) > 0) {
 			cmd.text = renderReadingText(cmd.prog, cmd.rest)
 		}
+		cmd.commandText = cmd.commandText || text != ""
+		cmd.remote = remote
+		cmd.dir = dir
+		cmd.dirUnknown = dirUnknown
 	}()
 	for len(words) > 0 {
 		if words[0].braceTruncated {
@@ -3238,7 +3822,7 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			truncated = truncated || more || braceTruncatedDropped(rest, next...)
 			words = next[0]
 			for _, other := range next[1:] {
-				others = append(others, queuedReading{words: other})
+				others = append(others, queuedReading{words: other, launcher: launcher, text: text, remote: remote, dir: dir, dirUnknown: dirUnknown})
 			}
 			continue
 		} else if braceTruncatedCount(rest) > 0 {
@@ -3277,10 +3861,10 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 					// Carry the assignments into the
 					// queued reading as an env prefix,
 					// so its wrappers name them too.
-					others = append(others, queuedReading{launcher: true, words: slices.Concat(
+					others = append(others, queuedReading{launcher: true, text: text, remote: remote, dir: dir, dirUnknown: dirUnknown, words: slices.Concat(
 						[]callWord{{Value: "env", Literal: true}}, other.env, other.words)})
 				} else {
-					others = append(others, queuedReading{words: other.words, launcher: true})
+					others = append(others, queuedReading{words: other.words, launcher: true, text: text, remote: remote, dir: dir, dirUnknown: dirUnknown})
 				}
 			}
 			continue
@@ -3291,8 +3875,32 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 			// the command it runs.
 			truncated = true
 		}
+		if next, cut, ok := commandTextReadings(prog, rest); ok || cut {
+			// ssh, gdb and make carry their command as text:
+			// the reading is that command, and several explicit
+			// commands contribute one reading each. Truncation
+			// counts even when extraction produced no reading,
+			// so a discarded body cannot classify read-only.
+			truncated = truncated || cut
+			if ok {
+				// A command converted inside a remote command
+				// still runs there: ssh jump 'make ...' is
+				// remote whatever make itself would be.
+				for i := range next {
+					next[i].remote = next[i].remote || remote
+					next[i].launcher = next[i].launcher || launcher
+					if next[i].dir == "" && !next[i].dirUnknown {
+						next[i].dir, next[i].dirUnknown = dir, dirUnknown
+					}
+				}
+				words, text, remote = next[0].words, next[0].text, next[0].remote
+				dir, dirUnknown = next[0].dir, next[0].dirUnknown
+				others = append(others, next[1:]...)
+				continue
+			}
+		}
 		if !isCommandWrapperName(prog) {
-			return wrappedCommand{prog: prog, rest: rest}, others, truncated
+			return wrappedCommand{prog: prog, rest: rest, commandText: isCommandTextProg(prog)}, others, truncated
 		}
 		// A brace group in the wrapper's arguments expands
 		// before the wrapper runs: sudo {-u,root,curl} passes
@@ -3354,7 +3962,10 @@ func unwrapWrapperWords(queued queuedReading) (cmd wrappedCommand, others []queu
 		}
 		words = candidates[0]
 		for _, candidate := range candidates[1:] {
-			others = append(others, queuedReading{words: candidate, launcher: launcher})
+			others = append(others, queuedReading{
+				words: candidate, launcher: launcher, text: text, remote: remote,
+				dir: dir, dirUnknown: dirUnknown,
+			})
 		}
 	}
 	return wrappedCommand{}, others, truncated
@@ -3953,12 +4564,21 @@ func extractShellDashCParts(prog string, args []callWord) (string, int, bool) {
 		}
 		if tok == "-c" || tok == "--command" {
 			if i+1 < len(args) && args[i+1].Literal {
-				return args[i+1].Value, i + 1, true
+				// In a find or parallel child the quoted
+				// payload arrives split over raw words:
+				// rejoin it, or only its first fragment
+				// is classified and the request is missed.
+				// The index returned is the last payload
+				// word, so fragments are not read as the
+				// positional arguments after it.
+				payload, next := quotedWordText(args, i+1)
+				return payload, next - 1, true
 			}
 			return "", -1, false
 		}
-		if val, ok := strings.CutPrefix(tok, "--command="); ok {
-			return val, i, true
+		if _, ok := strings.CutPrefix(tok, "--command="); ok {
+			payload, next := attachedOptionText(args, i, len("--command="))
+			return payload, next - 1, true
 		}
 		if tok == "-o" || tok == "-O" {
 			i++
@@ -3967,7 +4587,8 @@ func extractShellDashCParts(prog string, args []callWord) (string, int, bool) {
 		// Combined short flags like -ec or -lc.
 		if !strings.HasPrefix(tok, "--") && strings.ContainsRune(tok[1:], 'c') {
 			if i+1 < len(args) && args[i+1].Literal {
-				return args[i+1].Value, i + 1, true
+				payload, next := quotedWordText(args, i+1)
+				return payload, next - 1, true
 			}
 			return "", -1, false
 		}
@@ -4052,6 +4673,400 @@ func renderWordUnquotedShallow(w *syntax.Word) string {
 
 func renderWordShallow(w *syntax.Word) string {
 	return renderWordSubst(w, "")
+}
+
+// printWordText is one echo or printf argument as the shell hands
+// it to the command: the decoded literal, or the unquoted rendering
+// of an expanding word, whose variable references stay visible for
+// the dependency tracking that accompanies the printed output.
+func printWordText(w callWord) string {
+	if w.Literal {
+		return w.Value
+	}
+	if w.word != nil {
+		return renderWordUnquotedShallow(w.word)
+	}
+	return w.Value
+}
+
+// decodePrintEscapes interprets the backslash escapes echo -e,
+// printf formats and printf %b arguments carry. An escape neither
+// command defines keeps its backslash, as echo -e leaves it. A \c
+// stops output for the whole invocation, not just this string, so
+// terminated reports it and the caller prints nothing further.
+func decodePrintEscapes(s string) (string, bool) {
+	if !strings.ContainsRune(s, '\\') {
+		return s, false
+	}
+	var sb strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			sb.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch s[i] {
+		case 'a':
+			sb.WriteByte('\a')
+		case 'b':
+			sb.WriteByte('\b')
+		case 'c':
+			// echo -e and printf %b stop output here.
+			return sb.String(), true
+		case 'e', 'E':
+			sb.WriteByte(0x1b)
+		case 'f':
+			sb.WriteByte('\f')
+		case 'n':
+			sb.WriteByte('\n')
+		case 'r':
+			sb.WriteByte('\r')
+		case 't':
+			sb.WriteByte('\t')
+		case 'v':
+			sb.WriteByte('\v')
+		case '\\':
+			sb.WriteByte('\\')
+		case 'x':
+			v, n := 0, 0
+			for n < 2 && i+1 < len(s) {
+				d, ok := hexDigit(s[i+1])
+				if !ok {
+					break
+				}
+				v, n = v*16+d, n+1
+				i++
+			}
+			if n == 0 {
+				sb.WriteString(`\x`)
+			} else {
+				sb.WriteByte(byte(v))
+			}
+		case '0':
+			v, n := 0, 0
+			for n < 3 && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '7' {
+				v, n = v*8+int(s[i+1]-'0'), n+1
+				i++
+			}
+			sb.WriteByte(byte(v))
+		default:
+			sb.WriteByte('\\')
+			sb.WriteByte(s[i])
+		}
+	}
+	return sb.String(), false
+}
+
+func hexDigit(c byte) (int, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0'), true
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10, true
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10, true
+	}
+	return 0, false
+}
+
+// printedStdout constructs what an echo or printf invocation
+// writes to stdout, rather than joining its arguments: printf
+// '%s\n' 'curl ...' prints the curl command, not the format, and
+// echo -n prints its operands with no trailing newline and no -n.
+// The constructed output is what a later pipeline stage runs or
+// sends and what a redirected file holds, so it is the text every
+// consumer classification reads. printf formats are reused while
+// arguments remain, %b interprets escapes in its argument, and a
+// conversion with no argument left prints its empty or zero form.
+// Field-width padding is constructed only up to the retained-text
+// cap: a width like %16777216s must not allocate its full padding
+// before the retained copy is capped, so padding past the cap is
+// dropped, the budget records the overflow, and the text after the
+// padding still prints so its hosts are read. A nil budget bounds
+// the padding the same way without recording overflow, for a print
+// whose output no consumer retains.
+func printedStdout(prog string, rest []callWord, budget *retainedTextBudget) string {
+	if prog == "echo" {
+		noNewline, escapes := false, false
+		i := 0
+		for ; i < len(rest); i++ {
+			tok := printWordText(rest[i])
+			if len(tok) < 2 || tok[0] != '-' {
+				break
+			}
+			flags := tok[1:]
+			valid := true
+			for j := 0; j < len(flags); j++ {
+				if strings.IndexByte("neE", flags[j]) < 0 {
+					valid = false
+					break
+				}
+			}
+			if !valid {
+				break
+			}
+			for j := 0; j < len(flags); j++ {
+				switch flags[j] {
+				case 'n':
+					noNewline = true
+				case 'e':
+					escapes = true
+				case 'E':
+					escapes = false
+				}
+			}
+		}
+		var parts []string
+		for _, w := range rest[i:] {
+			parts = append(parts, printWordText(w))
+		}
+		out := strings.Join(parts, " ")
+		if escapes {
+			decoded, terminated := decodePrintEscapes(out)
+			if terminated {
+				// \c stops echo here, trailing
+				// newline included.
+				return decoded
+			}
+			out = decoded
+		}
+		if !noNewline {
+			out += "\n"
+		}
+		return out
+	}
+	// printf: the first operand is the format, after an optional
+	// --. printf -v assigns instead of printing and never
+	// reaches here.
+	args := rest
+	if len(args) > 0 && printWordText(args[0]) == "--" {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return ""
+	}
+	format := printWordText(args[0])
+	operands := make([]string, 0, len(args)-1)
+	for _, w := range args[1:] {
+		operands = append(operands, printWordText(w))
+	}
+	var sb strings.Builder
+	next := 0
+	for round := 0; ; round++ {
+		consumed := 0
+		for i := 0; i < len(format); i++ {
+			if format[i] != '%' {
+				// Copy the literal run, decoding
+				// its escapes as printf does.
+				j := i
+				for j < len(format) && format[j] != '%' {
+					j++
+				}
+				decoded, terminated := decodePrintEscapes(format[i:j])
+				sb.WriteString(decoded)
+				if terminated {
+					return sb.String()
+				}
+				i = j - 1
+				continue
+			}
+			if i+1 >= len(format) {
+				sb.WriteByte('%')
+				break
+			}
+			if format[i+1] == '%' {
+				sb.WriteByte('%')
+				i++
+				continue
+			}
+			// Flags, width and precision precede the
+			// conversion letter; a * width or precision
+			// consumes an argument of its own.
+			j := i + 1
+			for j < len(format) && strings.IndexByte("-+ #0'", format[j]) >= 0 {
+				j++
+			}
+			width := ""
+			if j < len(format) && format[j] == '*' {
+				if next < len(operands) {
+					width = operands[next]
+					next++
+					consumed++
+				}
+				j++
+			} else {
+				for j < len(format) && format[j] >= '0' && format[j] <= '9' {
+					width += string(format[j])
+					j++
+				}
+			}
+			precision := ""
+			if j < len(format) && format[j] == '.' {
+				j++
+				if j < len(format) && format[j] == '*' {
+					if next < len(operands) {
+						precision = operands[next]
+						next++
+						consumed++
+					}
+					j++
+				} else {
+					for j < len(format) && format[j] >= '0' && format[j] <= '9' {
+						precision += string(format[j])
+						j++
+					}
+				}
+			}
+			if j >= len(format) {
+				sb.WriteString(format[i:])
+				break
+			}
+			conv := format[j]
+			arg := ""
+			if next < len(operands) {
+				arg = operands[next]
+				next++
+				consumed++
+			}
+			rendered, terminated := formatPrintArg(conv, arg, precision)
+			if w, err := strconv.Atoi(width); err == nil && len(rendered) < w {
+				pad := w - len(rendered)
+				if room := maxRetainedTextBytes - sb.Len() - len(rendered); pad > room {
+					pad = max(room, 0)
+					if budget != nil {
+						budget.overflow = true
+					}
+				}
+				sb.WriteString(strings.Repeat(" ", pad))
+			}
+			sb.WriteString(rendered)
+			if terminated {
+				return sb.String()
+			}
+			i = j
+		}
+		if next >= len(operands) {
+			break
+		}
+		if consumed == 0 {
+			// A format with no conversion is reused
+			// once per remaining argument.
+			next++
+		}
+		if round > len(operands)+1 {
+			break
+		}
+	}
+	return sb.String()
+}
+
+// formatPrintArg renders one printf conversion, without its
+// field-width padding, which the caller bounds. String forms keep
+// the argument text a script or request consumer reads; numeric
+// forms render the number when the argument is one, and the zero
+// form printf prints for a missing or non-numeric argument.
+// terminated reports a %b argument whose \c stops the whole
+// printf invocation after this conversion.
+func formatPrintArg(conv byte, arg, precision string) (string, bool) {
+	var out string
+	terminated := false
+	switch conv {
+	case 's':
+		out = arg
+	case 'b':
+		out, terminated = decodePrintEscapes(arg)
+	case 'q':
+		out = shellQuotePrintArg(arg)
+	case 'c':
+		if arg != "" {
+			out = arg[:1]
+		}
+	case 'd', 'i', 'u', 'x', 'X', 'o':
+		if n, err := strconv.ParseInt(strings.TrimSpace(arg), 0, 64); err == nil {
+			out = fmt.Sprintf("%"+string(conv), n)
+		} else {
+			out = "0"
+		}
+	case 'f', 'F', 'e', 'E', 'g', 'G', 'a', 'A':
+		if f, err := strconv.ParseFloat(strings.TrimSpace(arg), 64); err == nil {
+			out = fmt.Sprintf("%"+string(conv), f)
+		} else {
+			out = "0"
+		}
+	default:
+		// A conversion printf does not define prints
+		// literally in GNU printf's error path and
+		// consumes its argument; keep the spelling so
+		// no request text is invented.
+		out = "%" + string(conv)
+	}
+	switch conv {
+	case 's', 'b', 'q':
+		if p, err := strconv.Atoi(precision); err == nil && p >= 0 && len(out) > p {
+			out = out[:p]
+		}
+	}
+	return out, terminated
+}
+
+// shellQuotePrintArg renders a printf %q argument as the shell
+// quotes it: one word that re-reads as the argument itself, so a
+// printed command line fed to a shell runs no command the quoting
+// folded into a single word. Safe words print as they are, other
+// printable text backslash-escapes each unsafe byte, and control
+// or non-ASCII bytes take the $'...' form printf uses for them.
+func shellQuotePrintArg(arg string) string {
+	if arg == "" {
+		return "''"
+	}
+	for i := 0; i < len(arg); i++ {
+		if arg[i] < 0x20 || arg[i] >= 0x7f {
+			var sb strings.Builder
+			sb.WriteString("$'")
+			for j := 0; j < len(arg); j++ {
+				switch arg[j] {
+				case '\\':
+					sb.WriteString(`\\`)
+				case '\'':
+					sb.WriteString(`\'`)
+				case '\a':
+					sb.WriteString(`\a`)
+				case '\b':
+					sb.WriteString(`\b`)
+				case '\f':
+					sb.WriteString(`\f`)
+				case '\n':
+					sb.WriteString(`\n`)
+				case '\r':
+					sb.WriteString(`\r`)
+				case '\t':
+					sb.WriteString(`\t`)
+				case '\v':
+					sb.WriteString(`\v`)
+				default:
+					if arg[j] < 0x20 || arg[j] >= 0x7f {
+						fmt.Fprintf(&sb, `\%03o`, arg[j])
+					} else {
+						sb.WriteByte(arg[j])
+					}
+				}
+			}
+			sb.WriteByte('\'')
+			return sb.String()
+		}
+	}
+	var sb strings.Builder
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		safe := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			strings.IndexByte("-_./:=+@%", c) >= 0 ||
+			(c == '#' || c == '~') && i > 0
+		if !safe {
+			sb.WriteByte('\\')
+		}
+		sb.WriteByte(c)
+	}
+	return sb.String()
 }
 
 // renderWordSubst renders a word with subst in place of each command or process
@@ -4236,7 +5251,15 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 				}
 				httpClient = true
 				rendered := renderStmtShallow(stmt)
-				if keptWords, _, stdinDataOnly, filtered := filterHTTPClientHostWords(prog, rest); filtered && len(readings) == 1 && !incomplete {
+				if r.commandText && r.text != "" {
+					// The converted command names its own host
+					// and flags; the adb statement around it is
+					// not its syntax.
+					extractHostsFromText(r.text, func(h string) { outHosts = append(outHosts, h) })
+					if commandMatchesMutatingHTTPTexts(prog, rest, r.text, r.text, r.text, nil, depth, budget) {
+						mutating = true
+					}
+				} else if keptWords, _, stdinDataOnly, filtered := filterHTTPClientHostWords(prog, rest); filtered && len(readings) == 1 && !incomplete {
 					parts := make([]string, 0, len(call.Assigns)+len(r.wrappers)+len(keptWords)+1)
 					for _, a := range call.Assigns {
 						if s := renderAssignSegment(a); s != "" {
@@ -4269,12 +5292,14 @@ func adbShellHTTPAction(remoteWords []callWord, depth int, budget *runnerExpansi
 				} else {
 					extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
 				}
-				flagText := rendered
-				if r.text != "" {
-					flagText = r.text
-				}
-				if commandMatchesMutatingHTTPTexts(prog, rest, rendered, flagText, rendered, stmt, depth, budget) {
-					mutating = true
+				if !(r.commandText && r.text != "") {
+					flagText := rendered
+					if r.text != "" {
+						flagText = r.text
+					}
+					if commandMatchesMutatingHTTPTexts(prog, rest, rendered, flagText, rendered, stmt, depth, budget) {
+						mutating = true
+					}
 				}
 			}
 		}
@@ -4336,7 +5361,8 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // invocations are not misclassified as HTTP mutations, while compound commands
 // and nested HTTP invocations remain strictly classified. Statements that
 // send no HTTP request (adb deeplinks, sqlmap direct database connections,
-// local-only HTTPie requests) are skipped for host collection, so they
+// local-only HTTPie requests, printed text, and ssh, gdb or make invocations
+// judged by the commands they run) are skipped for host collection, so they
 // record no baseline; hosts from real HTTP statements in the same compound
 // command are preserved. incomplete reports that a runner payload
 // nested past the expansion bound stayed unclassified, so the
@@ -4344,19 +5370,1788 @@ func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete b
 // skippedOnlyVars and otherUseVars report how the command reads
 // variables, for a caller whose assignment feeds a nested sh -c or
 // eval payload.
+
+// stdinConsumptionDepth bounds how deeply shell payloads and converted
+// command texts nest while deciding whether a consumer actually reads
+// its stdin. Past the bound consumption is not established, so copied
+// contents are not charged as a read baseline.
+const stdinConsumptionDepth = 8
+
+// stdinConsumption is how firmly a consumer ties its stdin to an
+// HTTP request. Confirmed consumption sends the stdin contents as
+// request arguments or request text, so they charge as the host a
+// read-only request reads and a mutating request mutates. Possible
+// consumption only reads stdin as script source, interactive
+// commands or code input with no request in sight: the contents may
+// name a destination a mutation reaches, so a mutating consumer
+// still charges them, but a read-only one credits no baseline for a
+// script that may only print the URL it was fed.
+type stdinConsumption int
+
+const (
+	stdinNone stdinConsumption = iota
+	stdinPossible
+	stdinConfirmed
+)
+
+func maxStdinConsumption(a, b stdinConsumption) stdinConsumption {
+	if b > a {
+		return b
+	}
+	return a
+}
+
+// stdinCall is one simple command in a statement or shell text,
+// with the readings it may run, the variables it expands, and
+// whether an argument substitution copies its stdin.
+type stdinCall struct {
+	stmt       *syntax.Stmt
+	readings   []wrappedCommand
+	refs       []string
+	substStdin bool
+}
+
+// collectStdinCalls returns the simple commands under root whose
+// stdin is still the one root inherited: a later pipeline stage
+// reads the upstream stage's output, and a statement with its own
+// stdin redirect reads that instead. The root statement itself is
+// exempt when exemptRoot is set, because its stdin is the one being
+// judged, redirect contents included.
+func collectStdinCalls(root syntax.Node, exemptRoot bool) []stdinCall {
+	pipeFed := map[*syntax.Stmt]bool{}
+	seenPipe := map[*syntax.BinaryCmd]bool{}
+	var pipelineStages func(stmt *syntax.Stmt, stages *[]*syntax.Stmt)
+	pipelineStages = func(stmt *syntax.Stmt, stages *[]*syntax.Stmt) {
+		if bin, ok := stmt.Cmd.(*syntax.BinaryCmd); ok &&
+			(bin.Op == syntax.Pipe || bin.Op == syntax.PipeAll) {
+			seenPipe[bin] = true
+			pipelineStages(bin.X, stages)
+			pipelineStages(bin.Y, stages)
+			return
+		}
+		*stages = append(*stages, stmt)
+	}
+	syntax.Walk(root, func(n syntax.Node) bool {
+		bin, ok := n.(*syntax.BinaryCmd)
+		if !ok || (bin.Op != syntax.Pipe && bin.Op != syntax.PipeAll) || seenPipe[bin] {
+			return true
+		}
+		var stages []*syntax.Stmt
+		pipelineStages(&syntax.Stmt{Cmd: bin}, &stages)
+		for _, stage := range stages[1:] {
+			pipeFed[stage] = true
+		}
+		return true
+	})
+	type span struct{ lo, hi int }
+	var excluded []span
+	var stmts []*syntax.Stmt
+	syntax.Walk(root, func(n syntax.Node) bool {
+		stmt, ok := n.(*syntax.Stmt)
+		if !ok {
+			return true
+		}
+		stmts = append(stmts, stmt)
+		if exemptRoot && stmt == root {
+			return true
+		}
+		if pipeFed[stmt] || statementReplacesStdin(stmt) {
+			excluded = append(excluded,
+				span{int(stmt.Pos().Offset()), int(stmt.End().Offset())})
+		}
+		return true
+	})
+	var calls []stdinCall
+	for _, stmt := range stmts {
+		lo, hi := int(stmt.Pos().Offset()), int(stmt.End().Offset())
+		inside := false
+		for _, ex := range excluded {
+			if lo >= ex.lo && hi <= ex.hi {
+				inside = true
+				break
+			}
+		}
+		if inside {
+			continue
+		}
+		call, ok := stmt.Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			continue
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		readings, _ := unwrapReadings(words)
+		calls = append(calls, stdinCall{
+			stmt: stmt, readings: readings,
+			refs: collectParamRefs(call.Args...), substStdin: substReadsStdin(call),
+		})
+	}
+	return calls
+}
+
+// substReadsStdin reports whether a command or process substitution
+// in the call's arguments copies the call's stdin: $(cat), $(head
+// -1), $(cat /dev/stdin) and the like. A substitution reading a
+// named file copies that file instead.
+func substReadsStdin(call *syntax.CallExpr) bool {
+	reads := false
+	for _, arg := range call.Args {
+		syntax.Walk(arg, func(n syntax.Node) bool {
+			switch n.(type) {
+			case *syntax.CmdSubst, *syntax.ProcSubst:
+			default:
+				return true
+			}
+			syntax.Walk(n, func(inner syntax.Node) bool {
+				stmt, ok := inner.(*syntax.Stmt)
+				if !ok {
+					return true
+				}
+				if statementReplacesStdin(stmt) {
+					return true
+				}
+				innerCall, ok := stmt.Cmd.(*syntax.CallExpr)
+				if !ok || len(innerCall.Args) == 0 {
+					// $(< /dev/stdin) copies stdin
+					// with no command at all.
+					for _, redir := range stmt.Redirs {
+						if name, ok := redirectFileName(redir); ok && isStdinAlias(name) {
+							reads = true
+						}
+					}
+					return true
+				}
+				words := make([]callWord, len(innerCall.Args))
+				for i, a := range innerCall.Args {
+					words[i] = callWordOf(a)
+					words[i].word = a
+				}
+				readings, _ := unwrapReadings(words)
+				for _, r := range readings {
+					prog := strings.ToLower(wrapperProgramBase(r.prog))
+					if prog != "cat" && prog != "head" && prog != "tail" {
+						continue
+					}
+					operands := copyCommandOperands(prog, r.rest)
+					for _, tok := range operands {
+						if tok == "-" || isStdinAlias(tok) {
+							reads = true
+						}
+					}
+					if len(operands) == 0 {
+						reads = true
+					}
+				}
+				return true
+			})
+			return false
+		})
+	}
+	return reads
+}
+
+// isStdinAlias reports whether a file name is a device path that
+// opens descriptor 0 itself.
+func isStdinAlias(name string) bool {
+	switch name {
+	case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
+		return true
+	}
+	return false
+}
+
+// readBoundVars returns the variables a read command binds from its
+// stdin, REPLY when it names none.
+func readBoundVars(r wrappedCommand) []string {
+	if strings.ToLower(wrapperProgramBase(r.prog)) != "read" {
+		return nil
+	}
+	var vars []string
+	endOpts := false
+	for i := 0; i < len(r.rest); i++ {
+		w := r.rest[i]
+		tok := commandWordText(w)
+		switch {
+		case endOpts:
+			if w.Literal && tok != "" {
+				vars = append(vars, tok)
+			}
+		case tok == "--":
+			endOpts = true
+		case len(tok) > 1 && tok[0] == '-':
+			flags := tok[1:]
+			for k := 0; k < len(flags); k++ {
+				if strings.IndexByte("adnNptui", flags[k]) >= 0 {
+					if k+1 == len(flags) {
+						i++
+					}
+					k = len(flags)
+				}
+			}
+		case w.Literal && tok != "":
+			vars = append(vars, tok)
+		}
+	}
+	if len(vars) == 0 {
+		vars = append(vars, "REPLY")
+	}
+	return vars
+}
+
+// wordRefsBound reports whether one supplied word expands a
+// variable read bound from stdin.
+func wordRefsBound(w callWord, bound map[string]bool) bool {
+	if w.word != nil {
+		for _, ref := range collectParamRefs(w.word) {
+			if bound[ref] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, ref := range envParamRefs(w) {
+		if bound[ref] {
+			return true
+		}
+	}
+	text := commandWordText(w)
+	for name := range bound {
+		if strings.Contains(text, "$"+name) || strings.Contains(text, "${"+name) {
+			return true
+		}
+	}
+	return false
+}
+
+// payloadBoundUseReachesRequest substitutes a placeholder URL for
+// the bound value where a nested payload reads it, by variable name
+// or by positional parameter, and judges the result as written
+// shell text. The placeholder host reaching the classified host
+// list is the evidence the value feeds a request: sh -c 'curl "$1"'
+// counts, sh -c 'echo "$1"' only prints it and counts for nothing,
+// however the wrapper received it.
+func payloadBoundUseReachesRequest(payload string, names []string, positionals map[int]bool) bool {
+	substituted := payload
+	for _, name := range names {
+		re := regexp.MustCompile(`\$\{` + regexp.QuoteMeta(name) + `(?:[^}]*)\}|\$` + regexp.QuoteMeta(name) + `\b`)
+		substituted = re.ReplaceAllString(substituted, "https://stdin.invalid/api")
+	}
+	for i := range positionals {
+		n := strconv.Itoa(i)
+		re := regexp.MustCompile(`\$\{` + n + `(?:[^}]*)\}|\$` + n)
+		substituted = re.ReplaceAllString(substituted, "https://stdin.invalid/api")
+	}
+	if len(positionals) > 0 {
+		re := regexp.MustCompile(`\$\{[@*](?:[^}]*)\}|\$[@*]`)
+		substituted = re.ReplaceAllString(substituted, "https://stdin.invalid/api")
+	}
+	if substituted == payload || !strings.Contains(substituted, "stdin.invalid") {
+		return false
+	}
+	hosts, _, _, ok, _, _, _ := classifyShellCommand(substituted, 0)
+	if !ok {
+		return shellTextHasRequest(substituted, 0)
+	}
+	return slices.Contains(hosts, "stdin.invalid")
+}
+
+// suppliedBoundNames returns the environment names a statement
+// supplies a bound value under, through prefix assignments and
+// wrapper assignments: U=$u sh -c 'curl "$U"' hands the nested
+// shell the value as U, not as the variable read bound.
+func suppliedBoundNames(c stdinCall, r wrappedCommand, bound map[string]bool) []string {
+	var names []string
+	if call, ok := c.stmt.Cmd.(*syntax.CallExpr); ok {
+		for _, a := range call.Assigns {
+			if a.Name == nil {
+				continue
+			}
+			for _, ref := range collectParamRefs(assignValueWords(a)...) {
+				if bound[ref] {
+					names = append(names, a.Name.Value)
+					break
+				}
+			}
+		}
+	}
+	for _, w := range r.wrappers {
+		if !w.AssignLike {
+			continue
+		}
+		m := shellAssignNameRe.FindStringSubmatch(w.Value)
+		if m != nil && wordRefsBound(w, bound) {
+			names = append(names, m[1])
+		}
+	}
+	return names
+}
+
+// boundUseReachesRequest reports whether a bound variable's value
+// reaches an actual request in one reading. An HTTP client or raw
+// transport expanding it sends it. A shell, interpreter or
+// converted payload counts only when the value, traced through the
+// positional arguments, environment names or inline expansion that
+// carry it in, lands in a request inside that payload: a wrapper
+// merely receiving the value, or a payload that only prints it,
+// confirms nothing and credits no baseline. exported names the
+// bound variables a nested process can see by name.
+func boundUseReachesRequest(c stdinCall, r wrappedCommand, bound, exported map[string]bool) bool {
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	if httpClientProgs[prog] || rawHTTPTransportProgs[prog] {
+		for _, ref := range c.refs {
+			if bound[ref] {
+				return true
+			}
+		}
+		return false
+	}
+	supplied := suppliedBoundNames(c, r, bound)
+	var visible []string
+	for name := range exported {
+		if bound[name] {
+			visible = append(visible, name)
+		}
+	}
+	visible = append(visible, supplied...)
+	if r.commandText {
+		// The local shell expands the bound value into the
+		// converted command text before it runs, so a
+		// reference there is a reference to the value.
+		var names []string
+		for name := range bound {
+			names = append(names, name)
+		}
+		return payloadBoundUseReachesRequest(r.text, append(names, supplied...), nil)
+	}
+	if isShellWrapper(prog) {
+		if payload, payloadIdx, ok := extractShellDashCParts(prog, r.rest); ok {
+			positionals := map[int]bool{}
+			suppliedWords := r.rest[payloadIdx+1:]
+			for i, w := range suppliedWords {
+				// The first word after the payload is
+				// $0; the rest are $1, $2, and so on.
+				if i >= 1 && wordRefsBound(w, bound) {
+					positionals[i] = true
+				}
+			}
+			return payloadBoundUseReachesRequest(payload, visible, positionals)
+		}
+		// A payload the local shell expands inline, sh -c
+		// "curl $u", carries the value in its rendered
+		// text. A script file operand runs code the guard
+		// cannot read, so an argument handed to it
+		// confirms nothing.
+		var parts []string
+		for _, w := range r.rest {
+			parts = append(parts, commandWordText(w))
+		}
+		var names []string
+		for name := range bound {
+			names = append(names, name)
+		}
+		return payloadBoundUseReachesRequest(strings.Join(parts, " "), names, nil)
+	}
+	if isScriptInterpreter(prog) {
+		inv := parseInterpreterInvocation(prog, r.rest)
+		if inv.hasCode {
+			if !codeMakesHTTPRequest(inv.code) {
+				return false
+			}
+			if codeReadsArgv(inv.code) {
+				for _, w := range r.rest {
+					if wordRefsBound(w, bound) {
+						return true
+					}
+				}
+			}
+			for _, name := range visible {
+				if strings.Contains(inv.code, `"`+name+`"`) ||
+					strings.Contains(inv.code, `'`+name+`'`) ||
+					strings.Contains(inv.code, "{"+name+"}") ||
+					strings.Contains(inv.code, "$"+name) {
+					return true
+				}
+			}
+			return false
+		}
+		// Inline code the local shell expands, python3 -c
+		// "urlopen('$u')", carries the value in its
+		// rendered text; a script file operand does not
+		// confirm a use the guard cannot read.
+		var parts []string
+		for _, w := range r.rest {
+			parts = append(parts, commandWordText(w))
+		}
+		rendered := strings.Join(parts, " ")
+		for name := range bound {
+			re := regexp.MustCompile(`\$\{` + regexp.QuoteMeta(name) + `(?:[^}]*)\}|\$` + regexp.QuoteMeta(name) + `\b`)
+			rendered = re.ReplaceAllString(rendered, "https://stdin.invalid/api")
+		}
+		return strings.Contains(rendered, "stdin.invalid") && codeMakesHTTPRequest(rendered)
+	}
+	return false
+}
+
+// stdinDataflowConfirmed reports whether stdin reaches a request
+// through shell data flow inside one statement or shell text: a
+// read binds a variable a request-bearing command then expands
+// (read u; curl -X POST "$u", while read u; do curl "$u"; done),
+// or a request argument substitutes a copy of stdin (curl -X POST
+// "$(cat)"). A variable only echoed back sends no request, and a
+// nested payload that only prints the value it was handed sends
+// none either.
+func stdinDataflowConfirmed(calls []stdinCall) bool {
+	bound := map[string]bool{}
+	exported := map[string]bool{}
+	for _, c := range calls {
+		if statementReplacesStdin(c.stmt) {
+			continue
+		}
+		for _, r := range c.readings {
+			for _, v := range readBoundVars(r) {
+				bound[v] = true
+			}
+			switch strings.ToLower(wrapperProgramBase(r.prog)) {
+			case "export", "declare", "typeset":
+				for _, w := range r.rest {
+					tok := commandWordText(w)
+					if name, _, ok := strings.Cut(tok, "="); ok {
+						exported[name] = true
+					} else if tok != "" && !strings.HasPrefix(tok, "-") {
+						exported[tok] = true
+					}
+				}
+			}
+		}
+	}
+	for _, c := range calls {
+		for _, r := range c.readings {
+			prog := strings.ToLower(wrapperProgramBase(r.prog))
+			if nonRequestReading(r) {
+				continue
+			}
+			if c.substStdin && (httpClientProgs[prog] || rawHTTPTransportProgs[prog]) {
+				return true
+			}
+			if !httpClientProgs[prog] && !rawHTTPTransportProgs[prog] &&
+				!isShellWrapper(prog) && !isScriptInterpreter(prog) && !r.commandText {
+				continue
+			}
+			if boundUseReachesRequest(c, r, bound, exported) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// compoundChildMutating reports whether any request inside a
+// compound statement mutates: the while loop body curl -X POST, a
+// brace stage xargs curl -X POST, a nested shell payload. The
+// compound statement itself renders shallowly without its body, so
+// its mutation verdict has to come from its children, judged the
+// way the main walk judges them. Printed request text inside the
+// compound sends nothing and does not count.
+func compoundChildMutating(stmt *syntax.Stmt, depth int, budget *runnerExpansionBudget) bool {
+	mutating := false
+	syntax.Walk(stmt, func(n syntax.Node) bool {
+		if mutating {
+			return false
+		}
+		child, ok := n.(*syntax.Stmt)
+		if !ok || child == stmt {
+			return true
+		}
+		call, ok := child.Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		readings, incomplete := unwrapReadings(words)
+		if incomplete {
+			mutating = true
+			return false
+		}
+		for _, r := range readings {
+			if nonRequestReading(r) {
+				continue
+			}
+			prog := strings.ToLower(wrapperProgramBase(r.prog))
+			switch {
+			case r.text != "":
+				if _, mut, _, parsed, subIncomplete, _, _, _ := classifyShellCommandWithBudget(r.text, depth+1, budget); parsed {
+					mutating = mut || subIncomplete
+				} else {
+					mutating = textMatchesMutatingHTTP(r.text)
+				}
+			case prog == "echo" || prog == "printf":
+				// Printed text sends no request.
+			case isShellWrapper(prog):
+				if payload, _, ok := extractShellDashCParts(prog, r.rest); ok {
+					if _, mut, _, parsed, subIncomplete, _, _, _ := classifyShellCommandWithBudget(payload, depth+1, budget); parsed {
+						mutating = mut || subIncomplete
+					} else {
+						mutating = textMatchesMutatingHTTP(payload)
+					}
+				}
+			case isScriptInterpreter(prog):
+				if inv := parseInterpreterInvocation(prog, r.rest); inv.hasCode {
+					mutating = scriptPayloadMatchesMutatingHTTP(prog, inv.code, depth, budget)
+				}
+			default:
+				mutating = commandMatchesMutatingHTTP(r.prog, r.rest, renderStmtShallow(child), child, depth, budget)
+			}
+			if mutating {
+				return false
+			}
+		}
+		return true
+	})
+	return mutating
+}
+
+// statementStdinConsumption reports how firmly a statement ties its
+// stdin to an HTTP request: an xargs or parallel child that sends a
+// request with the lines it is fed, a raw transport, an HTTP client
+// option that reads stdin, and shell data flow into a request are
+// confirmed; a shell or interpreter reading its script, or code
+// that reads stdin with no request in sight, is only possible. A
+// shell running a payload that ignores stdin (sh -c 'true'), an
+// interpreter running inline code that never touches stdin
+// (python3 -c 'pass'), and a client whose destination is in its own
+// arguments (curl https://other) do not consume it, so copied
+// contents fed to them credit no baseline. Non-request invocations
+// (an offline HTTPie preview, a sqlmap direct database connection,
+// an adb deeplink) never consume it as a request either.
+func statementStdinConsumption(stmt *syntax.Stmt) stdinConsumption {
+	if stmt == nil {
+		return stdinNone
+	}
+	calls := collectStdinCalls(stmt, true)
+	level := stdinNone
+	for _, c := range calls {
+		for _, r := range c.readings {
+			level = maxStdinConsumption(level, readingStdinConsumption(r, 0))
+		}
+	}
+	if level < stdinConfirmed && stdinDataflowConfirmed(calls) {
+		level = stdinConfirmed
+	}
+	return level
+}
+
+// statementReplacesStdin reports whether a statement's own redirects
+// leave descriptor 0 pointing somewhere other than the stdin it
+// inherited, so pipeline contents fed to it are not what it reads.
+// Redirects apply in shell order and descriptor identity travels
+// through copies and moves: 3<&0 </dev/null <&3 restores the pipe
+// through descriptor 3, while </dev/null 3<&0 <&3 copies the
+// replacement. Opening a stdin device path duplicates whatever
+// descriptor 0 points at when the redirect runs.
+func statementReplacesStdin(stmt *syntax.Stmt) bool {
+	if stmt == nil {
+		return false
+	}
+	// inherited tracks, per descriptor, whether it still points at
+	// the stdin the statement inherited. Descriptor 0 starts
+	// there; every other descriptor starts unknown, which counts
+	// as somewhere else.
+	inherited := map[string]bool{"0": true}
+	fdOf := func(redir *syntax.Redirect, def string) string {
+		if redir.N != nil && redir.N.Value != "" {
+			return redir.N.Value
+		}
+		return def
+	}
+	dup := func(fd string, redir *syntax.Redirect) {
+		target, ok := redirectFileName(redir)
+		switch {
+		case !ok || target == "-":
+			inherited[fd] = false
+		case isAllDigits(target):
+			inherited[fd] = inherited[target]
+		case len(target) > 1 && target[len(target)-1] == '-' &&
+			isAllDigits(target[:len(target)-1]):
+			src := target[:len(target)-1]
+			inherited[fd] = inherited[src]
+			inherited[src] = false
+		default:
+			inherited[fd] = false
+		}
+	}
+	for _, redir := range stmt.Redirs {
+		switch redir.Op {
+		case syntax.RdrIn, syntax.RdrInOut:
+			fd := fdOf(redir, "0")
+			if name, ok := redirectFileName(redir); ok && isStdinAlias(name) {
+				inherited[fd] = inherited["0"]
+			} else {
+				inherited[fd] = false
+			}
+		case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
+			inherited[fdOf(redir, "0")] = false
+		case syntax.DplIn:
+			dup(fdOf(redir, "0"), redir)
+		case syntax.RdrOut, syntax.AppOut, syntax.ClbOut:
+			inherited[fdOf(redir, "1")] = false
+		case syntax.DplOut:
+			if target, ok := redirectFileName(redir); redir.N == nil && ok &&
+				!isAllDigits(target) && target != "-" &&
+				!(len(target) > 1 && target[len(target)-1] == '-' &&
+					isAllDigits(target[:len(target)-1])) {
+				// >&file sends both descriptors to
+				// the file. A numeric target, a move
+				// or a closure is duplication of
+				// descriptor 1 instead: >&0 means
+				// 1>&0, so the inherited stdin it
+				// saves stays restorable by a later
+				// <&1.
+				inherited["1"] = false
+				inherited["2"] = false
+			} else {
+				dup(fdOf(redir, "1"), redir)
+			}
+		case syntax.RdrAll, syntax.AppAll:
+			inherited["1"] = false
+			inherited["2"] = false
+		}
+	}
+	return !inherited["0"]
+}
+
+// shellTextStdinConsumption reports how firmly shell command text
+// ties the stdin it inherits to an HTTP request. Only a statement
+// whose stdin is still the inherited one counts: a later pipeline
+// stage reads the upstream stage's output, and a statement with its
+// own stdin redirect reads that instead. A cat copy feeding a later
+// stage is charged where the copy is recorded, not here.
+func shellTextStdinConsumption(text string, depth int) stdinConsumption {
+	if depth > stdinConsumptionDepth || strings.TrimSpace(text) == "" {
+		return stdinNone
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	if err != nil {
+		return stdinNone
+	}
+	calls := collectStdinCalls(f, false)
+	level := stdinNone
+	for _, c := range calls {
+		for _, r := range c.readings {
+			level = maxStdinConsumption(level, readingStdinConsumption(r, depth))
+		}
+	}
+	if level < stdinConfirmed && stdinDataflowConfirmed(calls) {
+		level = stdinConfirmed
+	}
+	return level
+}
+
+// nonRequestReading reports whether a reading sends no HTTP request
+// even though its program can: an offline HTTPie preview, a sqlmap
+// direct database connection, or an adb invocation that is not a
+// shell command. Its stdin lines credit no baseline.
+func nonRequestReading(r wrappedCommand) bool {
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	switch {
+	case httpieClientProgs[prog]:
+		mut, localOnly := httpieArgsMutating(prog, r.rest)
+		return localOnly && !mut
+	case prog == "sqlmap" || prog == "sqlmap.py":
+		return sqlmapDirectMode(r.rest)
+	case prog == "adb":
+		isShell, _ := adbShellRemoteWords(r.rest)
+		return !isShell
+	}
+	return false
+}
+
+// xargsState is how one xargs invocation feeds its child: whether
+// xargs is present at all, whether it read its input lines from a
+// file instead of stdin, whether it exits on --help or --version
+// before running the child, and the replacement string it inserts
+// into the child's arguments, when it has one.
+type xargsState struct {
+	present    bool
+	argFile    bool
+	exits      bool
+	replace    string
+	hasReplace bool
+}
+
+// xargsWrapperState reads the wrappers unwrapReadings stripped for
+// an xargs invocation, parsing its options by arity: a value-taking
+// option's operand is never scanned for further option letters, so
+// the arg in -Iarg is the replacement string, not an -a arg file.
+func xargsWrapperState(wrappers []callWord) xargsState {
+	var st xargsState
+	for i, w := range wrappers {
+		if !w.Literal || w.AssignLike ||
+			strings.ToLower(wrapperProgramBase(w.Value)) != "xargs" {
+			continue
+		}
+		st.present = true
+		opts := wrappers[i+1:]
+		for j := 0; j < len(opts); j++ {
+			if !opts[j].Literal {
+				continue
+			}
+			tok := opts[j].Value
+			if tok == "--" {
+				break
+			}
+			if name, val, hasEq := strings.Cut(strings.TrimPrefix(tok, "--"), "="); strings.HasPrefix(tok, "--") {
+				switch name {
+				case "help", "version":
+					st.exits = true
+				case "arg-file":
+					st.argFile = true
+					if !hasEq {
+						j++
+					}
+				case "replace":
+					st.hasReplace = true
+					st.replace = "{}"
+					if hasEq {
+						st.replace = val
+					}
+				case "delimiter", "eof", "max-lines", "max-args",
+					"max-procs", "max-chars", "process-slot-var":
+					if !hasEq {
+						j++
+					}
+				}
+				continue
+			}
+			if len(tok) < 2 || tok[0] != '-' {
+				continue
+			}
+			flags := tok[1:]
+			for k := 0; k < len(flags); k++ {
+				ch := flags[k]
+				switch {
+				case ch == 'i':
+					// -i is -I{} with an optional
+					// attached replacement string.
+					st.hasReplace = true
+					st.replace = "{}"
+					if k+1 < len(flags) {
+						st.replace = flags[k+1:]
+					}
+					k = len(flags)
+				case ch == 'e':
+					// Deprecated -e takes an optional
+					// attached end-of-file string.
+					k = len(flags)
+				case strings.IndexByte("adEILlnPs", ch) >= 0:
+					val := ""
+					if k+1 < len(flags) {
+						val = flags[k+1:]
+					} else if j+1 < len(opts) {
+						j++
+						val = opts[j].Value
+					}
+					if ch == 'a' {
+						st.argFile = true
+					}
+					if ch == 'I' {
+						st.hasReplace = true
+						st.replace = val
+					}
+					k = len(flags)
+				case strings.IndexByte("0prtx", ch) >= 0:
+				default:
+					// An option xargs does not have
+					// ends the bundle: its operand,
+					// if any, is not option letters.
+					k = len(flags)
+				}
+			}
+		}
+	}
+	return st
+}
+
+// codeReadsStdin reports whether inline interpreter code references
+// its stdin, or starts a child process that inherits it.
+func codeReadsStdin(code string) bool {
+	code = strings.ToLower(code)
+	for _, marker := range []string{
+		"stdin", "input(", "raw_input(", "readline", "readlines",
+		"gets", "io.read", "$input", "console.in", "subprocess",
+		"os.system", "popen", "system(", "exec(", "spawn",
+		"child_process", "open(0", "os.read(0", "os.fdopen(0",
+		"read(0", "readfilesync(0", "/dev/stdin", "/dev/fd/0",
+		"/proc/self/fd/0", "fdopen(0", "io.new(0", "file.new(0",
+	} {
+		if strings.Contains(code, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// codeMakesHTTPRequest reports whether inline interpreter code
+// shows a request being made, as opposed to only reading or
+// printing its input. Code that reads stdin and makes a request
+// ties the stdin contents to that request; code that only prints
+// what it read credits no baseline.
+func codeMakesHTTPRequest(code string) bool {
+	code = strings.ToLower(code)
+	for _, marker := range []string{
+		"urlopen", "requests.", "httpx", "urllib", "http.client",
+		"fetch(", "axios", "http.get", "http.post", "http.request",
+		"https.get", "https.request", "net::http", "open-uri",
+		"lwp", "curl", "wget", "net/http", "httpclient",
+		"restclient", "faraday", "typhoeus", "guzzle",
+		"file_get_contents", "socket", "aiohttp", "session.get",
+		"session.post", "client.get", "client.post",
+	} {
+		if strings.Contains(code, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// codeReadsArgv reports whether inline interpreter code references
+// the arguments an xargs or parallel parent appends to it.
+func codeReadsArgv(code string) bool {
+	code = strings.ToLower(code)
+	return strings.Contains(code, "argv") ||
+		strings.Contains(code, "$args") ||
+		strings.Contains(code, "deno.args")
+}
+
+// shellPayloadReadsPositional reports whether a shell payload reads
+// the positional arguments an xargs or parallel parent supplies.
+func shellPayloadReadsPositional(payload string) bool {
+	for _, marker := range []string{
+		"$@", "$*", "${@", "${*",
+		"$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9",
+		"${1", "${2", "${3", "${4", "${5", "${6", "${7", "${8", "${9",
+	} {
+		if strings.Contains(payload, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// shellInvocation is how one shell invocation gets its commands: a
+// -c payload, a script read from stdin (no operand, -s, or a -
+// operand), a script file operand, or an invocation that exits on an
+// option it does not accept before running anything. Interactive
+// shells also read commands from stdin after any payload or script.
+type shellInvocation struct {
+	payload     string
+	hasPayload  bool
+	stdinScript bool
+	scriptFile  bool
+	interactive bool
+	exits       bool
+}
+
+func parseShellInvocation(prog string, rest []callWord) shellInvocation {
+	var inv shellInvocation
+	if payload, _, ok := extractShellDashCParts(prog, rest); ok {
+		inv.payload, inv.hasPayload = payload, true
+		// An interactive flag alongside -c still reads stdin
+		// commands after the payload.
+		for _, w := range rest {
+			if w.Literal && len(w.Value) > 1 && w.Value[0] == '-' &&
+				w.Value[1] != '-' && strings.ContainsRune(w.Value[1:], 'i') {
+				inv.interactive = true
+			}
+		}
+		return inv
+	}
+	hasS := false
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
+		if !w.Literal {
+			// An operand or option only known when the
+			// command runs establishes no consumption.
+			inv.exits = true
+			return inv
+		}
+		tok := w.Value
+		switch {
+		case tok == "--":
+			if i+1 < len(rest) {
+				inv.stdinScript = hasS ||
+					(rest[i+1].Literal && rest[i+1].Value == "-")
+				inv.scriptFile = !inv.stdinScript
+			} else {
+				inv.stdinScript = true
+			}
+			return inv
+		case tok == "-":
+			inv.stdinScript = true
+			return inv
+		case hasS:
+			// sh -s name args reads its script from stdin;
+			// the operands are positional arguments.
+			inv.stdinScript = true
+			return inv
+		case !strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "+"):
+			inv.scriptFile = true
+			return inv
+		case strings.HasPrefix(tok, "--"):
+			name, _, hasEq := strings.Cut(tok[2:], "=")
+			switch {
+			case name == "help" || name == "version":
+				inv.exits = true
+				return inv
+			case shellLongArg[name]:
+				if !hasEq {
+					i++
+				}
+			case shellLongNoArg[name]:
+				if name == "interactive" {
+					inv.interactive = true
+				}
+			default:
+				inv.exits = true
+				return inv
+			}
+		default:
+			sign, flags := tok[0], tok[1:]
+			for j := 0; j < len(flags); j++ {
+				ch := flags[j]
+				switch {
+				case ch == 'c' && sign == '-':
+					// A -c whose payload is not a
+					// literal establishes no
+					// consumption.
+					inv.exits = true
+					return inv
+				case ch == 's' && sign == '-':
+					hasS = true
+				case ch == 'i' && sign == '-':
+					inv.interactive = true
+				case ch == 'o' || ch == 'O':
+					if j+1 == len(flags) {
+						i++
+					}
+					j = len(flags)
+				case strings.IndexByte(shellShortNoArg, ch) >= 0:
+				default:
+					inv.exits = true
+					return inv
+				}
+			}
+		}
+	}
+	inv.stdinScript = true
+	return inv
+}
+
+// interpreterInvocation is how one script interpreter invocation
+// gets its code, in the same terms as shellInvocation. Loop modes
+// (perl -n, ruby -p, php -R) run their code over stdin lines, and
+// interactive modes read commands from stdin after any code.
+type interpreterInvocation struct {
+	code        string
+	hasCode     bool
+	stdinScript bool
+	scriptFile  bool
+	loopStdin   bool
+	interactive bool
+	exits       bool
+}
+
+func parseInterpreterInvocation(prog string, rest []callWord) interpreterInvocation {
+	var inv interpreterInvocation
+	// A word only known when the command runs is marked, not
+	// fatal: options and the code operand are parsed first, so a
+	// trailing expanding argument after known code (python3 -c
+	// '...' "$HOME") does not discard the code's stdin reading.
+	// A marked word where an option, the code or the script
+	// operand is still being decided establishes no consumption.
+	const nonLiteral = "\x00nonliteral"
+	toks := make([]string, len(rest))
+	for i, w := range rest {
+		if !w.Literal {
+			toks[i] = nonLiteral
+			continue
+		}
+		toks[i] = w.Value
+	}
+	switch prog {
+	case "go":
+		// go run file.go receives arguments; no go form reads
+		// its program from stdin.
+		if len(toks) > 1 && toks[0] == "run" {
+			inv.scriptFile = true
+		} else {
+			inv.exits = true
+		}
+		return inv
+	case "deno":
+		if len(toks) == 0 || toks[0] == "repl" {
+			inv.stdinScript = true
+			return inv
+		}
+		switch toks[0] {
+		case "eval":
+			if len(toks) > 1 && toks[1] != nonLiteral {
+				inv.code, inv.hasCode = toks[1], true
+			} else {
+				inv.exits = true
+			}
+		case "run":
+			for _, tok := range toks[1:] {
+				if tok == "-" {
+					inv.stdinScript = true
+					return inv
+				}
+				if !strings.HasPrefix(tok, "-") {
+					inv.scriptFile = true
+					return inv
+				}
+			}
+			inv.exits = true
+		default:
+			inv.exits = true
+		}
+		return inv
+	case "pwsh", "powershell":
+		for i := 0; i < len(toks); i++ {
+			tok, lower := toks[i], strings.ToLower(toks[i])
+			switch {
+			case lower == "-command" || lower == "-c":
+				if i+1 < len(toks) && toks[i+1] != nonLiteral {
+					inv.code, inv.hasCode = toks[i+1], true
+				} else {
+					inv.exits = true
+				}
+				return inv
+			case lower == "-file" || lower == "-f":
+				inv.scriptFile = true
+				return inv
+			case lower == "-encodedcommand" || lower == "-e" ||
+				lower == "-ec" || lower == "-help" || lower == "-h" ||
+				lower == "--help" || lower == "-version":
+				inv.exits = true
+				return inv
+			case lower == "-noexit":
+				inv.interactive = true
+			case lower == "-nologo" || lower == "-noprofile" ||
+				lower == "-noninteractive" || lower == "-mta" ||
+				lower == "-sta":
+			case lower == "-executionpolicy" || lower == "-windowstyle" ||
+				lower == "-workingdirectory" || lower == "-inputformat" ||
+				lower == "-outputformat" || lower == "-configurationname":
+				i++
+			case tok == "-":
+				inv.stdinScript = true
+				return inv
+			case strings.HasPrefix(tok, "-"):
+				inv.exits = true
+				return inv
+			default:
+				inv.scriptFile = true
+				return inv
+			}
+		}
+		inv.stdinScript = true
+		return inv
+	}
+	// python, node, perl, ruby, php and bun share one scan with
+	// per-program code, loop, check and value option letters.
+	var codeChars, loopChars, valueChars, noArgChars string
+	switch {
+	case strings.HasPrefix(prog, "python"):
+		codeChars, valueChars, noArgChars = "c", "WX", "bBEdhiIOqsuvV"
+	case prog == "node" || prog == "nodejs":
+		codeChars, valueChars, noArgChars = "ep", "r", "hiv"
+	case prog == "bun":
+		codeChars, noArgChars = "e", "hv"
+	case strings.HasPrefix(prog, "perl"):
+		codeChars, loopChars, valueChars, noArgChars = "eE", "np", "FIMm", "adhlstuvwWUx"
+	case strings.HasPrefix(prog, "ruby"):
+		codeChars, loopChars, valueChars, noArgChars = "e", "np", "IrKEFC", "adhlsvWwUy"
+	case strings.HasPrefix(prog, "php"):
+		codeChars, valueChars, noArgChars = "r", "cdz", "aehimnqsvw"
+	}
+	helpVersion := false
+	for i := 0; i < len(toks); i++ {
+		tok := toks[i]
+		switch {
+		case tok == nonLiteral:
+			inv.exits = true
+			return inv
+		case tok == "--":
+			if i+1 < len(toks) {
+				inv.stdinScript = toks[i+1] == "-"
+				inv.scriptFile = !inv.stdinScript
+			} else {
+				inv.stdinScript = prog != "bun"
+				inv.exits = prog == "bun"
+			}
+			return inv
+		case tok == "-":
+			inv.stdinScript = true
+			return inv
+		case prog == "bun" && tok == "run" && i == 0:
+			// bun run - reads its program from stdin; bun
+			// run file receives arguments.
+			for _, next := range toks[1:] {
+				if next == "-" {
+					inv.stdinScript = true
+					return inv
+				}
+				if !strings.HasPrefix(next, "-") {
+					inv.scriptFile = true
+					return inv
+				}
+			}
+			inv.exits = true
+			return inv
+		case !strings.HasPrefix(tok, "-"):
+			inv.scriptFile = true
+			return inv
+		case strings.HasPrefix(tok, "--"):
+			name, val, hasEq := strings.Cut(tok[2:], "=")
+			switch name {
+			case "help", "version":
+				inv.exits = true
+				return inv
+			case "eval", "print":
+				if hasEq {
+					inv.code, inv.hasCode = val, true
+				} else if i+1 < len(toks) && toks[i+1] != nonLiteral {
+					i++
+					inv.code, inv.hasCode = toks[i], true
+				} else {
+					inv.exits = true
+				}
+				return inv
+			case "check":
+				inv.exits = true
+				return inv
+			case "interactive":
+				inv.interactive = true
+			case "require", "import", "loader", "experimental-loader",
+				"input-type", "conditions", "title":
+				if !hasEq {
+					i++
+				}
+			default:
+				if !hasEq || (prog != "node" && prog != "nodejs" && prog != "bun") {
+					inv.exits = true
+					return inv
+				}
+			}
+		default:
+			flags := tok[1:]
+			for j := 0; j < len(flags); j++ {
+				ch := flags[j]
+				switch {
+				case strings.IndexByte(codeChars, ch) >= 0:
+					if j+1 < len(flags) {
+						inv.code = flags[j+1:]
+					} else if i+1 < len(toks) && toks[i+1] != nonLiteral {
+						i++
+						inv.code = toks[i]
+					} else {
+						inv.exits = true
+						return inv
+					}
+					inv.hasCode = true
+					return inv
+				case strings.IndexByte(loopChars, ch) >= 0:
+					inv.loopStdin = true
+				case prog == "php" && (ch == 'R' || ch == 'F'):
+					// php -R and -F run their code
+					// over each stdin line.
+					inv.loopStdin = true
+					inv.hasCode = true
+					return inv
+				case strings.IndexByte(valueChars, ch) >= 0:
+					if j+1 == len(flags) {
+						i++
+					}
+					j = len(flags)
+				case ch == 'm' && strings.HasPrefix(prog, "python"):
+					// A module receives arguments; it
+					// does not read its code from
+					// stdin.
+					inv.scriptFile = true
+					return inv
+				case ch == 'c' && (strings.HasPrefix(prog, "perl") ||
+					strings.HasPrefix(prog, "ruby") ||
+					prog == "node" || prog == "nodejs"):
+					// A syntax check executes nothing.
+					inv.exits = true
+					return inv
+				case ch == 'f' && strings.HasPrefix(prog, "php"):
+					inv.scriptFile = true
+					return inv
+				case ch == 'i' && (strings.HasPrefix(prog, "python") ||
+					prog == "node" || prog == "nodejs"):
+					inv.interactive = true
+				case ch == 'a' && strings.HasPrefix(prog, "php"):
+					inv.interactive = true
+				case strings.IndexByte(noArgChars, ch) >= 0:
+					if ch == 'h' || ch == 'V' || ch == 'v' {
+						helpVersion = true
+					}
+				default:
+					inv.exits = true
+					return inv
+				}
+			}
+		}
+	}
+	if helpVersion || prog == "bun" {
+		// A bare --help or --version form, and bun with no
+		// program, exit without reading stdin.
+		inv.exits = true
+		return inv
+	}
+	inv.stdinScript = true
+	return inv
+}
+
+// rawTransportConsumesStdin reports whether a raw transport sends
+// its stdin over the connection. A scan or help form sends nothing,
+// socat sends stdin only when an address names it, and openssl only
+// in its s_client form.
+func rawTransportConsumesStdin(prog string, rest []callWord) bool {
+	switch prog {
+	case "socat":
+		for _, w := range rest {
+			tok := commandWordText(w)
+			if tok == "-" || strings.HasPrefix(strings.ToUpper(tok), "STDIN") ||
+				strings.HasPrefix(strings.ToUpper(tok), "STDIO") {
+				return true
+			}
+		}
+		return false
+	case "openssl":
+		for _, w := range rest {
+			tok := commandWordText(w)
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			return tok == "s_client"
+		}
+		return false
+	default:
+		for _, w := range rest {
+			if !w.Literal {
+				continue
+			}
+			tok := w.Value
+			if tok == "--" || !strings.HasPrefix(tok, "-") || tok == "-" {
+				break
+			}
+			if tok == "--help" || tok == "--version" {
+				return false
+			}
+			if !strings.HasPrefix(tok, "--") &&
+				(strings.ContainsRune(tok[1:], 'z') ||
+					strings.ContainsRune(tok[1:], 'h')) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// replaceFeedsRequest reports whether an xargs replacement string
+// inserted into a shell payload or interpreter code lands in a
+// request: xargs -I{} sh -c 'curl -X POST {}' and the Python
+// urlopen("{}") form count, while sh -c 'echo {}' sends nothing.
+// The placeholder host stands in for the inserted line, so the
+// payload is judged by the same classification as written text.
+func replaceFeedsRequest(text, replace string, code bool) bool {
+	if replace == "" || !strings.Contains(text, replace) {
+		return false
+	}
+	substituted := strings.ReplaceAll(text, replace, "https://stdin.invalid/api")
+	if code {
+		return codeMakesHTTPRequest(substituted)
+	}
+	hosts, mutating, _, ok, _, _, _ := classifyShellCommand(substituted, 0)
+	if !ok {
+		return textMatchesMutatingHTTP(substituted)
+	}
+	if mutating {
+		return true
+	}
+	for _, h := range hosts {
+		if h == "stdin.invalid" {
+			return true
+		}
+	}
+	return false
+}
+
+// appendedArgFeedsRequest reports whether an argument appended to
+// converted command text reaches a request: xargs ssh jump curl -X
+// POST appends the line to the remote curl, and xargs gdb --args
+// curl -X POST to the inferior curl, while xargs ssh jump true
+// appends it to a command that sends nothing. The appended words
+// join the last simple command in the text.
+func appendedArgFeedsRequest(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || strings.HasSuffix(trimmed, ";") ||
+		strings.HasSuffix(trimmed, "&") || strings.HasSuffix(trimmed, "|") {
+		return false
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	if err != nil {
+		return false
+	}
+	var last *syntax.Stmt
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if stmt, ok := n.(*syntax.Stmt); ok {
+			if call, ok := stmt.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+				last = stmt
+			}
+		}
+		return true
+	})
+	if last == nil {
+		return false
+	}
+	call := last.Cmd.(*syntax.CallExpr)
+	words := make([]callWord, len(call.Args))
+	for i, a := range call.Args {
+		words[i] = callWordOf(a)
+		words[i].word = a
+	}
+	readings, _ := unwrapReadings(words)
+	for _, r := range readings {
+		if nonRequestReading(r) {
+			continue
+		}
+		prog := strings.ToLower(wrapperProgramBase(r.prog))
+		switch {
+		case httpClientProgs[prog] || rawHTTPTransportProgs[prog]:
+			return true
+		case isShellWrapper(prog):
+			if inv := parseShellInvocation(prog, r.rest); inv.hasPayload &&
+				shellPayloadReadsPositional(inv.payload) {
+				return true
+			}
+		case isScriptInterpreter(prog):
+			if inv := parseInterpreterInvocation(prog, r.rest); inv.hasCode &&
+				codeReadsArgv(inv.code) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// argumentReadingConsumes reports whether input lines an xargs or
+// parallel parent appends as arguments, or inserts through its
+// replacement string, reach a request. The child's own stdin is
+// /dev/null under both parents, so a payload or code form counts
+// only when it reads its positional arguments, argv or the
+// replacement string in a request, while a script file operand
+// receives the lines as its arguments. A converted command text
+// counts when the appended line joins a request command in it.
+func argumentReadingConsumes(r wrappedCommand, depth int, replace string, hasReplace bool) bool {
+	if depth > stdinConsumptionDepth || nonRequestReading(r) {
+		return false
+	}
+	if !hasReplace {
+		replace = ""
+	}
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	if r.commandText {
+		return r.text != "" && (shellPayloadReadsPositional(r.text) ||
+			replaceFeedsRequest(r.text, replace, false) ||
+			appendedArgFeedsRequest(r.text))
+	}
+	switch {
+	case httpClientProgs[prog]:
+		return true
+	case rawHTTPTransportProgs[prog]:
+		return prog != "openssl" || rawTransportConsumesStdin(prog, r.rest)
+	case isShellWrapper(prog):
+		inv := parseShellInvocation(prog, r.rest)
+		if inv.exits {
+			return false
+		}
+		if inv.hasPayload {
+			return shellPayloadReadsPositional(inv.payload) ||
+				replaceFeedsRequest(inv.payload, replace, false)
+		}
+		return inv.scriptFile
+	case isScriptInterpreter(prog):
+		inv := parseInterpreterInvocation(prog, r.rest)
+		if inv.exits {
+			return false
+		}
+		if inv.hasCode {
+			return codeReadsArgv(inv.code) ||
+				replaceFeedsRequest(inv.code, replace, true)
+		}
+		return inv.scriptFile
+	case prog == "adb":
+		isShell, remote := adbShellRemoteWords(r.rest)
+		if !isShell {
+			return false
+		}
+		if len(remote) == 0 {
+			return true
+		}
+		readings, _ := unwrapReadings(remote)
+		for _, child := range readings {
+			if argumentReadingConsumes(child, depth+1, replace, hasReplace) {
+				return true
+			}
+		}
+		return false
+	case prog == "find":
+		for _, child := range findExecChildren(r.rest) {
+			readings, _ := unwrapReadings(child.words)
+			for _, childReading := range readings {
+				childProg := strings.ToLower(wrapperProgramBase(childReading.prog))
+				if httpClientProgs[childProg] ||
+					rawHTTPTransportProgs[childProg] ||
+					isShellWrapper(childProg) ||
+					isScriptInterpreter(childProg) {
+					return true
+				}
+			}
+		}
+		return false
+	case prog == "su" || prog == "runuser" || prog == "script":
+		for i, w := range r.rest {
+			if w.Literal && (w.Value == "-c" || w.Value == "--command") &&
+				i+1 < len(r.rest) && r.rest[i+1].Literal {
+				return shellPayloadReadsPositional(r.rest[i+1].Value) ||
+					replaceFeedsRequest(r.rest[i+1].Value, replace, false)
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// parallelStdinConsumption reports how firmly GNU parallel ties its
+// stdin to a request: input lines become arguments to its child, or
+// commands of their own when it has no child, unless an input
+// source (:::, ::::, or an arg file) supplies them instead. In
+// --pipe mode the child reads stdin blocks directly. Its default
+// replacement string is {}.
+func parallelStdinConsumption(rest []callWord, depth int) stdinConsumption {
+	inputSource, pipeMode := false, false
+	for _, w := range rest {
+		tok := commandWordText(w)
+		switch {
+		case tok == ":::" || tok == "::::" || tok == "-a" ||
+			tok == "--arg-file" || strings.HasPrefix(tok, "--arg-file="):
+			inputSource = true
+		case tok == "--pipe" || tok == "--pipepart":
+			pipeMode = true
+		}
+	}
+	if inputSource && !pipeMode {
+		return stdinNone
+	}
+	children := parallelChildren(rest)
+	if len(children) == 0 {
+		// Input lines run as commands of their own: script
+		// source, possible consumption only.
+		return stdinPossible
+	}
+	level := stdinNone
+	for _, child := range children {
+		readings, _ := unwrapReadings(child.words)
+		for _, childReading := range readings {
+			if pipeMode {
+				level = maxStdinConsumption(level,
+					readingStdinConsumption(childReading, depth+1))
+			} else if argumentReadingConsumes(childReading, depth+1, "{}", true) {
+				return stdinConfirmed
+			}
+		}
+	}
+	return level
+}
+
+// readingStdinConsumption reports how firmly one unwrapped reading
+// ties its stdin to an HTTP request.
+func readingStdinConsumption(r wrappedCommand, depth int) stdinConsumption {
+	if depth > stdinConsumptionDepth || nonRequestReading(r) {
+		return stdinNone
+	}
+	prog := strings.ToLower(wrapperProgramBase(r.prog))
+	if xs := xargsWrapperState(r.wrappers); xs.present {
+		if xs.exits {
+			return stdinNone
+		}
+		if !xs.argFile && argumentReadingConsumes(r, depth, xs.replace, xs.hasReplace) {
+			// Input lines reach a request as arguments, as
+			// replacement text, or appended to converted
+			// command text (xargs ssh jump curl -X POST),
+			// even though the converted text itself never
+			// reads stdin.
+			return stdinConfirmed
+		}
+		// With an arg file the lines come from the file; the
+		// child may still read stdin itself below.
+	}
+	if r.commandText {
+		// A converted ssh, gdb or make command reads the
+		// stdin its invocation carries only where the
+		// command text itself consumes it. An invocation
+		// with no explicit command names no consumer.
+		if r.text == "" {
+			return stdinNone
+		}
+		return shellTextStdinConsumption(r.text, depth+1)
+	}
+	switch {
+	case httpClientProgs[prog]:
+		if _, stdin := consumedRequestInputs(prog, r.rest); stdin {
+			return stdinConfirmed
+		}
+		if prog == "hurl" {
+			for _, w := range r.rest {
+				if commandWordText(w) == "-" {
+					return stdinConfirmed
+				}
+			}
+		}
+		return stdinNone
+	case rawHTTPTransportProgs[prog]:
+		if rawTransportConsumesStdin(prog, r.rest) {
+			return stdinConfirmed
+		}
+		return stdinNone
+	case isShellWrapper(prog):
+		inv := parseShellInvocation(prog, r.rest)
+		if inv.exits {
+			return stdinNone
+		}
+		if inv.hasPayload {
+			level := shellTextStdinConsumption(inv.payload, depth+1)
+			if inv.interactive {
+				level = maxStdinConsumption(level, stdinPossible)
+			}
+			return level
+		}
+		if inv.stdinScript || inv.interactive {
+			// Script source or interactive commands: the
+			// contents run as code, which may or may not
+			// send a request to a host they name.
+			return stdinPossible
+		}
+		return stdinNone
+	case isScriptInterpreter(prog):
+		inv := parseInterpreterInvocation(prog, r.rest)
+		if inv.exits {
+			return stdinNone
+		}
+		if inv.hasCode {
+			if !codeReadsStdin(inv.code) && !inv.loopStdin {
+				return stdinNone
+			}
+			if codeMakesHTTPRequest(inv.code) {
+				return stdinConfirmed
+			}
+			return stdinPossible
+		}
+		if inv.loopStdin || inv.interactive || inv.stdinScript {
+			return stdinPossible
+		}
+		return stdinNone
+	case prog == "eval":
+		payload, ok := extractEvalPayload(prog, r.rest)
+		if !ok {
+			return stdinNone
+		}
+		return shellTextStdinConsumption(payload, depth+1)
+	case prog == "adb":
+		isShell, remote := adbShellRemoteWords(r.rest)
+		if !isShell {
+			return stdinNone
+		}
+		if len(remote) == 0 {
+			return stdinPossible
+		}
+		return shellTextStdinConsumption(joinRemoteWords(remote), depth+1)
+	case prog == "find":
+		level := stdinNone
+		for _, child := range findExecChildren(r.rest) {
+			readings, _ := unwrapReadings(child.words)
+			for _, childReading := range readings {
+				level = maxStdinConsumption(level,
+					readingStdinConsumption(childReading, depth+1))
+			}
+		}
+		return level
+	case prog == "parallel":
+		return parallelStdinConsumption(r.rest, depth)
+	case prog == "source" || prog == ".":
+		if len(r.rest) > 0 && isStdinAlias(commandWordText(r.rest[0])) {
+			return stdinPossible
+		}
+		return stdinNone
+	case prog == "su" || prog == "runuser" || prog == "script":
+		for i, w := range r.rest {
+			if !w.Literal {
+				continue
+			}
+			if w.Value == "-c" || w.Value == "--command" {
+				if i+1 < len(r.rest) && r.rest[i+1].Literal {
+					return shellTextStdinConsumption(r.rest[i+1].Value, depth+1)
+				}
+				return stdinNone
+			}
+			if val, ok := strings.CutPrefix(w.Value, "--command="); ok {
+				return shellTextStdinConsumption(val, depth+1)
+			}
+		}
+		// Otherwise the runner starts a shell on stdin.
+		return stdinPossible
+	}
+	return stdinNone
+}
+
+// shellTextHasRequest reports whether shell command text runs a
+// request-bearing command at all: an HTTP client, a raw transport,
+// a payload or code form that does, or a converted command text
+// that does. A bare URL, a comment naming one and an echo of one
+// run no request.
+func shellTextHasRequest(text string, depth int) bool {
+	if depth > stdinConsumptionDepth {
+		return false
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	if err != nil {
+		return textMatchesMutatingHTTP(text)
+	}
+	found := false
+	syntax.Walk(f, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		readings, _ := unwrapReadings(words)
+		for _, r := range readings {
+			if nonRequestReading(r) {
+				continue
+			}
+			prog := strings.ToLower(wrapperProgramBase(r.prog))
+			switch {
+			case httpClientProgs[prog] || rawHTTPTransportProgs[prog]:
+				found = true
+			case r.commandText:
+				found = found || shellTextHasRequest(r.text, depth+1)
+			case isShellWrapper(prog):
+				if inv := parseShellInvocation(prog, r.rest); inv.hasPayload {
+					found = found || shellTextHasRequest(inv.payload, depth+1)
+				}
+			case isScriptInterpreter(prog):
+				if inv := parseInterpreterInvocation(prog, r.rest); inv.hasCode {
+					found = found || codeMakesHTTPRequest(inv.code)
+				}
+			case prog == "eval":
+				if payload, ok := extractEvalPayload(prog, r.rest); ok {
+					found = found || shellTextHasRequest(payload, depth+1)
+				}
+			case prog == "adb":
+				if isShell, remote := adbShellRemoteWords(r.rest); isShell && len(remote) > 0 {
+					found = found || shellTextHasRequest(joinRemoteWords(remote), depth+1)
+				}
+			case prog == "find":
+				for _, child := range findExecChildren(r.rest) {
+					found = found || shellTextHasRequest(joinRemoteWords(child.words), depth+1)
+				}
+			case prog == "parallel":
+				for _, child := range parallelChildren(r.rest) {
+					found = found || shellTextHasRequest(joinRemoteWords(child.words), depth+1)
+				}
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// classifyScriptText judges script source a shell or interpreter
+// reads from stdin by the request it actually makes: a piped or
+// heredoc script running curl -X POST charges its host as a
+// mutation, one running a GET charges it as a read, and one that
+// only prints or comments on a URL charges nothing.
+func classifyScriptText(prog, text string, depth int, ctx shellClassifyContext) (hosts []string, mutating, request bool) {
+	prog = strings.ToLower(wrapperProgramBase(prog))
+	if isShellWrapper(prog) {
+		if !shellTextHasRequest(text, 0) {
+			return nil, false, false
+		}
+		subHosts, subMut, _, ok, incomplete, _, _, _, _ := classifyShellCommandCtx(text, depth+1, ctx)
+		if !ok {
+			extractHostsFromText(text, func(h string) { hosts = append(hosts, h) })
+			return hosts, textMatchesMutatingHTTP(text), true
+		}
+		return subHosts, subMut || incomplete, true
+	}
+	if !codeMakesHTTPRequest(text) &&
+		!scriptPayloadMatchesMutatingHTTP(prog, text, depth, ctx.budget) {
+		return nil, false, false
+	}
+	extractHostsFromText(text, func(h string) { hosts = append(hosts, h) })
+	return hosts, scriptPayloadMatchesMutatingHTTP(prog, text, depth, ctx.budget), true
+}
+
 func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool) {
-	hosts, mutating, skippedNonHTTP, ok, incomplete, skippedOnlyVars, otherUseVars, _ = classifyShellCommandWithBudget(cmd, depth, newRunnerExpansionBudget())
-	return
+	hosts, mutating, skippedNonHTTP, ok, incomplete, skippedOnlyVars, otherUseVars, _, _ =
+		classifyShellCommandCtx(cmd, depth, shellClassifyContext{
+			files: newPrintedFileState(), budget: newRunnerExpansionBudget(),
+		})
+	return hosts, mutating, skippedNonHTTP, ok, incomplete, skippedOnlyVars, otherUseVars
 }
 
 func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansionBudget) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool, hasLiveHTTP bool) {
+	hosts, mutating, skippedNonHTTP, ok, incomplete, skippedOnlyVars, otherUseVars, _, hasLiveHTTP =
+		classifyShellCommandCtx(cmd, depth, shellClassifyContext{
+			files: newPrintedFileState(), budget: budget,
+		})
+	return hosts, mutating, skippedNonHTTP, ok, incomplete, skippedOnlyVars, otherUseVars, hasLiveHTTP
+}
+
+func classifyShellCommandCtx(cmd string, depth int, ctx shellClassifyContext) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool, incomplete bool, skippedOnlyVars, otherUseVars map[string]bool, externalUseVars map[string]int, hasLiveHTTP bool) {
+	budget := ctx.budget
+	if budget == nil {
+		budget = newRunnerExpansionBudget()
+		ctx.budget = budget
+	}
 	if depth > 3 || strings.TrimSpace(cmd) == "" {
-		return nil, false, false, false, false, nil, nil, false
+		return nil, false, false, false, false, nil, nil, nil, false
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
 	if err != nil {
-		return nil, false, false, false, false, nil, nil, false
+		return nil, false, false, false, false, nil, nil, nil, false
 	}
+	if ctx.files == nil {
+		ctx.files = newPrintedFileState()
+	}
+	printedFiles := ctx.files
+	prevDepth := printedFiles.depth
+	printedFiles.depth = depth
+	defer func() { printedFiles.depth = prevDepth }()
 
 	var extraHosts []string
 	// segments holds the rendered text of each statement that was not
@@ -4379,26 +7174,622 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 	type sourceRange struct {
 		lo, hi    int
 		forClause bool
+		// mayNotRun marks a span whose statements may not
+		// execute at all (a branch, a loop body, a function
+		// body, the right side of && or ||, a background job
+		// a later consumer may outrun), as opposed to a span
+		// that runs in a subshell whose assignments do not
+		// persist (a pipeline stage, a subshell, a command
+		// substitution). A file write in the second kind
+		// still happens; one in the first is only possible
+		// contents.
+		mayNotRun bool
 	}
 	var conditionalRanges []sourceRange
 	syntax.Walk(f, func(n syntax.Node) bool {
 		switch node := n.(type) {
 		case *syntax.ForClause:
 			conditionalRanges = append(conditionalRanges,
-				sourceRange{int(n.Pos().Offset()), int(n.End().Offset()), true})
+				sourceRange{lo: int(n.Pos().Offset()), hi: int(n.End().Offset()),
+					forClause: true, mayNotRun: true})
 		case *syntax.IfClause, *syntax.WhileClause,
-			*syntax.CaseClause, *syntax.FuncDecl, *syntax.Subshell,
-			*syntax.CmdSubst, *syntax.ProcSubst, *syntax.BinaryCmd:
+			*syntax.CaseClause, *syntax.FuncDecl:
+			conditionalRanges = append(conditionalRanges,
+				sourceRange{lo: int(n.Pos().Offset()), hi: int(n.End().Offset()),
+					mayNotRun: true})
+		case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst:
 			conditionalRanges = append(conditionalRanges,
 				sourceRange{lo: int(n.Pos().Offset()), hi: int(n.End().Offset())})
+		case *syntax.BinaryCmd:
+			conditionalRanges = append(conditionalRanges,
+				sourceRange{lo: int(n.Pos().Offset()), hi: int(n.End().Offset()),
+					mayNotRun: node.Op == syntax.AndStmt || node.Op == syntax.OrStmt})
 		case *syntax.Stmt:
 			if node.Background || node.Coprocess {
 				conditionalRanges = append(conditionalRanges,
-					sourceRange{lo: int(n.Pos().Offset()), hi: int(n.End().Offset())})
+					sourceRange{lo: int(n.Pos().Offset()), hi: int(n.End().Offset()),
+						mayNotRun: true})
 			}
 		}
 		return true
 	})
+	// printedFeedsHTTP marks echo and printf statements whose output a
+	// later pipeline stage sends as a request: echo URL | xargs curl
+	// -X POST and printf 'url=%s\n' URL | curl -X POST -K - name the
+	// mutated host only in the printed text. Standalone printed text,
+	// and printed text piped to a stage that never reads its stdin
+	// as a request (sh -c 'true', python3 -c 'pass', a client whose
+	// destination is in its own arguments), names no host.
+	printedFeedsHTTP := map[*syntax.Stmt]bool{}
+	// printedScriptFeeds marks print statements whose output a
+	// later stage runs as script source, with that stage's
+	// interpreter: printf 'curl -X POST URL\n' | sh names its
+	// host only in the printed text, but the text counts only
+	// for the request it actually makes, so it is classified as
+	// code instead of charged as a destination. A bare URL or a
+	// print-only script names no host.
+	printedScriptFeeds := map[*syntax.Stmt]string{}
+	consumesCache := map[*syntax.Stmt]stdinConsumption{}
+	stageConsumption := func(stmt *syntax.Stmt) stdinConsumption {
+		if cached, ok := consumesCache[stmt]; ok {
+			return cached
+		}
+		level := stdinNone
+		if !statementReplacesStdin(stmt) {
+			level = statementStdinConsumption(stmt)
+		}
+		consumesCache[stmt] = level
+		return level
+	}
+	// scriptConsumerProg names the interpreter a stage runs its
+	// stdin as script source through, when it does.
+	scriptConsumerProg := func(stmt *syntax.Stmt) string {
+		call, ok := stmt.Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return ""
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		readings, _ := unwrapReadings(words)
+		for _, r := range readings {
+			prog := strings.ToLower(wrapperProgramBase(r.prog))
+			switch {
+			case isShellWrapper(prog):
+				if inv := parseShellInvocation(prog, r.rest); inv.stdinScript && !inv.exits {
+					return prog
+				}
+			case isScriptInterpreter(prog):
+				if inv := parseInterpreterInvocation(prog, r.rest); inv.stdinScript && !inv.exits {
+					return prog
+				}
+			}
+		}
+		return ""
+	}
+	// Flatten each maximal pipeline once, classify each stage once,
+	// and compute the suffix consumer flags in a reverse pass.
+	// Repeating the suffix search for every nested pipeline prefix
+	// made the scan cubic in the number of stages.
+	var pipelineStages func(stmt *syntax.Stmt, stages *[]*syntax.Stmt, bins map[*syntax.BinaryCmd]bool)
+	pipelineStages = func(stmt *syntax.Stmt, stages *[]*syntax.Stmt, bins map[*syntax.BinaryCmd]bool) {
+		if bin, ok := stmt.Cmd.(*syntax.BinaryCmd); ok &&
+			(bin.Op == syntax.Pipe || bin.Op == syntax.PipeAll) {
+			bins[bin] = true
+			pipelineStages(bin.X, stages, bins)
+			pipelineStages(bin.Y, stages, bins)
+			return
+		}
+		*stages = append(*stages, stmt)
+	}
+	seenPipe := map[*syntax.BinaryCmd]bool{}
+	// pipeFed marks pipeline stages after the first: their stdin is
+	// the pipe, not the stdin this command inherited, so a heredoc
+	// feeding the pipeline is not charged to a later stage that
+	// reads stdin for a different request.
+	pipeFed := map[*syntax.Stmt]bool{}
+	// pipePrev is the stage feeding each pipe-fed stage, and
+	// pipeStdout records what a stage writes to the pipe when the
+	// guard can read it: printed text, and a cat or tee copy of its
+	// stdin or of a printed file it names. A later stage's stdin is
+	// that upstream output, not an empty source and not the stdin
+	// this command inherited, so printf ... | cat > req.cfg records
+	// the printed request under req.cfg for its consumer.
+	pipePrev := map[*syntax.Stmt]*syntax.Stmt{}
+	type pipeContents struct {
+		hosts, possibleHosts, vars, possibleVars []string
+		externalVars, possibleExternalVars       []printedVarUse
+		text, possibleText                       string
+	}
+	pipeStdout := map[*syntax.Stmt]pipeContents{}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		bin, ok := n.(*syntax.BinaryCmd)
+		if !ok || (bin.Op != syntax.Pipe && bin.Op != syntax.PipeAll) || seenPipe[bin] {
+			return true
+		}
+		var stages []*syntax.Stmt
+		pipelineStages(&syntax.Stmt{Cmd: bin}, &stages, seenPipe)
+		for i, stage := range stages[1:] {
+			pipeFed[stage] = true
+			pipePrev[stage] = stages[i]
+		}
+		laterConsumes := false
+		laterScriptProg := ""
+		for i := len(stages) - 1; i >= 0; i-- {
+			if laterConsumes || laterScriptProg != "" {
+				// A compound stage (a loop or group) feeds
+				// the pipe from the prints inside it, so
+				// those statements carry the mark too.
+				syntax.Walk(stages[i], func(n syntax.Node) bool {
+					if inner, ok := n.(*syntax.Stmt); ok {
+						if laterConsumes {
+							printedFeedsHTTP[inner] = true
+						} else {
+							printedScriptFeeds[inner] = laterScriptProg
+						}
+					}
+					return true
+				})
+			}
+			switch stageConsumption(stages[i]) {
+			case stdinConfirmed:
+				laterConsumes = true
+			case stdinPossible:
+				if prog := scriptConsumerProg(stages[i]); prog != "" {
+					laterScriptProg = prog
+				}
+			}
+		}
+		return true
+	})
+	// stmtConditional reports whether a statement may not run, or
+	// runs where its file writes do not certainly replace what was
+	// there: inside a conditional span, or inside an invocation
+	// that was itself conditional.
+	stmtConditional := func(stmt *syntax.Stmt) bool {
+		if ctx.conditional {
+			return true
+		}
+		offset := int(stmt.Pos().Offset())
+		for _, r := range conditionalRanges {
+			if offset >= r.lo && offset < r.hi {
+				return true
+			}
+		}
+		return false
+	}
+	// stmtMayNotRun reports whether a statement may not execute at
+	// all, so a file write it makes is only possible contents. A
+	// pipeline stage, a subshell and a command substitution run
+	// even though their assignments do not persist, so their
+	// writes stay certain. ctx.conditional carries the same
+	// may-not-run verdict from the invoking statement.
+	stmtMayNotRun := func(stmt *syntax.Stmt) bool {
+		if ctx.conditional {
+			return true
+		}
+		offset := int(stmt.Pos().Offset())
+		for _, r := range conditionalRanges {
+			if r.mayNotRun && offset >= r.lo && offset < r.hi {
+				return true
+			}
+		}
+		return false
+	}
+	// stmtStdin resolves a statement's stdin: its own descriptor 0
+	// redirect when it has one, the upstream pipeline stage's
+	// recorded output when a pipe feeds it, and otherwise the
+	// stdin this command inherited. Inherited stdin stays out of
+	// a pipe-fed stage; the upstream contents take its place.
+	stmtStdin := func(stmt *syntax.Stmt) (hosts, possibleHosts, vars, possibleVars []string, externalVars, possibleExternalVars []printedVarUse, text, possibleText string) {
+		if h, ph, v, pv, ev, pev, t, pt, present := printedFiles.stdinSourceFull(stmt); present {
+			return h, ph, v, pv, ev, pev, t, pt
+		}
+		if pipeFed[stmt] {
+			up := pipeStdout[pipePrev[stmt]]
+			return up.hosts, up.possibleHosts, up.vars, up.possibleVars,
+				up.externalVars, up.possibleExternalVars, up.text, up.possibleText
+		}
+		return ctx.stdinHosts, ctx.stdinPossibleHosts, ctx.stdinVars, ctx.stdinPossibleVars,
+			ctx.stdinExternalVars, ctx.stdinPossibleExternalVars, ctx.stdinText, ctx.stdinPossibleText
+	}
+	// recordPipeStdout stores what a statement writes to its
+	// stdout for the next pipeline stage. A statement that may
+	// not run contributes only possible contents.
+	recordPipeStdout := func(stmt *syntax.Stmt, contents pipeContents) {
+		if stmtMayNotRun(stmt) {
+			contents.possibleHosts = append(contents.possibleHosts, contents.hosts...)
+			contents.hosts = nil
+			contents.possibleVars = append(contents.possibleVars, contents.vars...)
+			contents.vars = nil
+			contents.possibleExternalVars = append(contents.possibleExternalVars, contents.externalVars...)
+			contents.externalVars = nil
+			if contents.text != "" {
+				contents.possibleText = joinRetainedText(printedFiles.budget(), contents.possibleText, contents.text, true)
+				contents.text = ""
+			}
+		}
+		pipeStdout[stmt] = contents
+	}
+	// augmentPrintedFiles captures, into each record written since
+	// the last augment, the hosts of the assignment that supplied
+	// a variable the print read. The file retains the value it was
+	// written with, so its dependency is that assignment, not a
+	// later assignment of the same name a consumer position would
+	// resolve to, and not an assignment made after the write. A
+	// variable no assignment here supplies stays on the record, so
+	// a caller whose assignment supplied it is still charged when
+	// the file is consumed. Records a nested shell or converted
+	// reading wrote are captured here, against this shell's
+	// assignments and the prefix or wrapper assignments supplied
+	// to that statement, before any later reassignment.
+	augmentSeq := 0
+	if printedFiles.seq != nil {
+		augmentSeq = *printedFiles.seq
+	}
+	// resolveVarHosts is memoized per snapshot of segments, uses and
+	// pos: an assignment referencing the previous one twice otherwise
+	// re-resolves the whole chain at every reference, doubling the
+	// work per assignment. The seen set is part of the key, since a
+	// name already on the resolution path resolves differently from
+	// the same name at the same boundary off it. Any new segment or
+	// use, or a new statement position, clears the cache.
+	type resolveKey struct {
+		name      string
+		beforeIdx int
+		seen      string
+	}
+	type resolveResult struct {
+		hosts    []string
+		resolved bool
+	}
+	resolveCache := map[resolveKey]resolveResult{}
+	cacheSegLen, cacheUseLen, cachePos := -1, -1, -1
+	var resolveVarHosts func(name string, beforeIdx int, seen map[string]bool) ([]string, bool)
+	resolveVarHosts = func(name string, beforeIdx int, seen map[string]bool) ([]string, bool) {
+		if seen[name] {
+			return nil, false
+		}
+		if cacheSegLen != len(segments) || cacheUseLen != len(uses) || cachePos != pos {
+			resolveCache = map[resolveKey]resolveResult{}
+			cacheSegLen, cacheUseLen, cachePos = len(segments), len(uses), pos
+		}
+		seenNames := make([]string, 0, len(seen))
+		for n := range seen {
+			seenNames = append(seenNames, n)
+		}
+		slices.Sort(seenNames)
+		key := resolveKey{name: name, beforeIdx: beforeIdx, seen: strings.Join(seenNames, "\x00")}
+		if cached, ok := resolveCache[key]; ok {
+			return append([]string(nil), cached.hosts...), cached.resolved
+		}
+		seen[name] = true
+		defer delete(seen, name)
+		var candidates []int
+		lastOverwrites := -1
+		for i := 0; i < beforeIdx && i < len(segments); i++ {
+			seg := segments[i]
+			if seg.assignVar != name {
+				continue
+			}
+			if seg.temporary && seg.pos != pos {
+				continue
+			}
+			candidates = append(candidates, i)
+			if seg.overwrites {
+				lastOverwrites = i
+			}
+		}
+		var hosts []string
+		resolved := lastOverwrites >= 0
+		for _, i := range candidates {
+			if lastOverwrites >= 0 && i < lastOverwrites {
+				continue
+			}
+			if segments[i].temporary && segments[i].pos == pos {
+				resolved = true
+			}
+			extractHostsFromText(segments[i].text, func(h string) {
+				hosts = appendUniqueStrings(hosts, h)
+			})
+			for _, use := range uses {
+				if use.segment == i {
+					depHosts, depResolved := resolveVarHosts(use.name, i, seen)
+					hosts = appendUniqueStrings(hosts, depHosts...)
+					if !depResolved {
+						resolved = false
+					}
+				}
+			}
+		}
+		resolveCache[key] = resolveResult{
+			hosts: append([]string(nil), hosts...), resolved: resolved,
+		}
+		return hosts, resolved
+	}
+	augmentPrintedFiles := func(call *syntax.CallExpr, wrappers []callWord) {
+		type extraAssign struct {
+			hosts []string
+			vars  []string
+		}
+		extra := map[string]extraAssign{}
+		if call != nil {
+			for _, a := range call.Assigns {
+				if a.Name == nil {
+					continue
+				}
+				var hosts []string
+				extractHostsFromText(renderAssignSegment(a), func(h string) { hosts = append(hosts, h) })
+				extra[a.Name.Value] = extraAssign{
+					hosts: hosts,
+					vars:  collectParamRefs(assignValueWords(a)...),
+				}
+			}
+		}
+		for _, w := range wrappers {
+			if !w.AssignLike {
+				continue
+			}
+			m := shellAssignNameRe.FindStringSubmatch(w.Value)
+			if m == nil {
+				continue
+			}
+			var hosts []string
+			extractHostsFromText(w.Value, func(h string) { hosts = append(hosts, h) })
+			vars := envParamRefs(w)
+			if w.word != nil {
+				vars = append(vars, collectParamRefs(w.word)...)
+			}
+			extra[m[1]] = extraAssign{hosts: hosts, vars: vars}
+		}
+		capture := func(name string) ([]string, bool) {
+			if ex, ok := extra[name]; ok {
+				hosts := append([]string(nil), ex.hosts...)
+				resolved := true
+				for _, dep := range ex.vars {
+					depHosts, depResolved := resolveVarHosts(dep, len(segments), map[string]bool{name: true})
+					hosts = append(hosts, depHosts...)
+					if !depResolved {
+						resolved = false
+					}
+				}
+				return hosts, resolved
+			}
+			return resolveVarHosts(name, len(segments), map[string]bool{})
+		}
+		for key, rec := range printedFiles.files {
+			changed := false
+			for name, ref := range rec.vars {
+				if ref.seq <= augmentSeq || ref.resolved {
+					continue
+				}
+				hosts, resolved := capture(name)
+				if len(hosts) > 0 {
+					rec.hosts = appendUniqueStrings(rec.hosts, hosts...)
+				}
+				ref.parentDepth = depth
+				ref.resolved = resolved
+				rec.vars[name] = ref
+				changed = true
+			}
+			for name, ref := range rec.possibleVars {
+				if ref.seq <= augmentSeq || ref.resolved {
+					continue
+				}
+				hosts, resolved := capture(name)
+				if len(hosts) > 0 {
+					rec.possibleHosts = appendUniqueStrings(rec.possibleHosts, hosts...)
+				}
+				ref.parentDepth = depth
+				ref.resolved = resolved
+				rec.possibleVars[name] = ref
+				changed = true
+			}
+			if changed {
+				printedFiles.files[key] = rec
+			}
+		}
+		if printedFiles.seq != nil {
+			augmentSeq = *printedFiles.seq
+		}
+	}
+	// readingFiles is the printed-file state one converted reading
+	// runs against: a remote reading gets a fresh map, a local one
+	// shares this map, and a gdb --cd or make -C directory moves
+	// where its relative names resolve, against this directory. A
+	// directory only known when the command runs leaves the cwd
+	// unknown, so lookup falls back to the base name.
+	readingFiles := func(r wrappedCommand) *printedFileState {
+		if r.remote {
+			// A fresh map for the remote filesystem,
+			// but the retained-text budget is shared:
+			// copying contents into a remote reading
+			// is still this classification's
+			// allocation.
+			fresh := newPrintedFileState()
+			fresh.textBudget = printedFiles.budget()
+			return fresh
+		}
+		rFiles := printedFiles.clone()
+		switch {
+		case r.dirUnknown:
+			rFiles.cwd = printedUnknownCwd
+		case r.dir != "":
+			if key, unresolved, uncertain := printedFiles.resolvePrintedPath(r.dir); unresolved || uncertain {
+				rFiles.cwd = printedUnknownCwd
+			} else {
+				rFiles.cwd = key
+			}
+		}
+		return rFiles
+	}
+	// copyContents is what a cat or tee statement writes to its
+	// stdout and its output files: tee copies its stdin, cat copies
+	// the files it names (its stdin for a - operand, and when it
+	// names no file). ok is false for a cat or tee option it does
+	// not have, which makes it exit without copying anything, so a
+	// rejected tee invocation supplies no certain contents to a
+	// later read through its stdout or its operands.
+	copyContents := func(stmt *syntax.Stmt, prog string, rest []callWord) (contents pipeContents, ok bool) {
+		stdinHosts, stdinPossibleHosts, stdinVars, stdinPossibleVars,
+			stdinExternalVars, stdinPossibleExternalVars, stdinText, stdinPossibleText := stmtStdin(stmt)
+		stdin := pipeContents{
+			hosts: stdinHosts, possibleHosts: stdinPossibleHosts,
+			vars: stdinVars, possibleVars: stdinPossibleVars,
+			externalVars: stdinExternalVars, possibleExternalVars: stdinPossibleExternalVars,
+			text: stdinText, possibleText: stdinPossibleText,
+		}
+		if prog == "tee" {
+			if _, _, valid := teeOperands(rest); !valid {
+				return pipeContents{}, false
+			}
+			return stdin, true
+		}
+		operands, ok := catOperands(rest)
+		if !ok {
+			return pipeContents{}, false
+		}
+		if len(operands) == 0 {
+			return stdin, true
+		}
+		// Each operand appends its complete retained
+		// contents, so cat f f > g doubles the text and
+		// repeating it allocates exponentially. The joins
+		// are bounded per content and against the
+		// classification budget, and the host and
+		// variable lists dedupe, so the copy stays linear.
+		// On overflow the hosts still travel with the
+		// contents and the classification reports
+		// incomplete instead of silently truncating.
+		for _, operand := range operands {
+			if operand == "-" {
+				contents.hosts = appendUniqueStrings(contents.hosts, stdin.hosts...)
+				contents.possibleHosts = appendUniqueStrings(contents.possibleHosts, stdin.possibleHosts...)
+				contents.vars = appendUniqueStrings(contents.vars, stdin.vars...)
+				contents.possibleVars = appendUniqueStrings(contents.possibleVars, stdin.possibleVars...)
+				contents.externalVars = appendUniqueExternalVars(contents.externalVars, stdin.externalVars...)
+				contents.possibleExternalVars = appendUniqueExternalVars(contents.possibleExternalVars, stdin.possibleExternalVars...)
+				contents.text = joinRetainedText(printedFiles.budget(), contents.text, stdin.text, true)
+				contents.possibleText = joinRetainedText(printedFiles.budget(), contents.possibleText, stdin.possibleText, true)
+				continue
+			}
+			h, ph, v, pv, ev, pev, t, pt := printedFiles.lookupContents(operand)
+			contents.hosts = appendUniqueStrings(contents.hosts, h...)
+			contents.possibleHosts = appendUniqueStrings(contents.possibleHosts, ph...)
+			contents.vars = appendUniqueStrings(contents.vars, v...)
+			contents.possibleVars = appendUniqueStrings(contents.possibleVars, pv...)
+			contents.externalVars = appendUniqueExternalVars(contents.externalVars, ev...)
+			contents.possibleExternalVars = appendUniqueExternalVars(contents.possibleExternalVars, pev...)
+			contents.text = joinRetainedText(printedFiles.budget(), contents.text, t, true)
+			contents.possibleText = joinRetainedText(printedFiles.budget(), contents.possibleText, pt, true)
+		}
+		return contents, true
+	}
+	contentsEmpty := func(c pipeContents) bool {
+		return len(c.hosts) == 0 && len(c.possibleHosts) == 0 &&
+			len(c.vars) == 0 && len(c.possibleVars) == 0 &&
+			len(c.externalVars) == 0 && len(c.possibleExternalVars) == 0 &&
+			c.text == "" && c.possibleText == ""
+	}
+	// applyRedirectWrites records what a non-print statement's
+	// output redirects and tee operands do to printed files before
+	// it runs: a truncating redirect replaces the contents with
+	// what the command writes, which the guard cannot read except
+	// when cat or tee copies its input there, and an append keeps
+	// the earlier contents. Descriptor duplication is resolved
+	// first, so cat <input 3>req.cfg 1>&3 records req.cfg, and a
+	// truncating redirect descriptor 1 no longer points at still
+	// emptied its file. A statement that may not run leaves its
+	// writes as possible contents and demotes what its truncations
+	// may have replaced. Truncations apply before copied contents
+	// are resolved: the shell opens output redirects, and tee
+	// opens its operands, before the command reads, so
+	// cat urls.txt > urls.txt copies an empty file and records no
+	// stale host, while a copy between distinct files is preserved.
+	applyRedirectWrites := func(stmt *syntax.Stmt, prog string, rest []callWord) {
+		prog = strings.ToLower(wrapperProgramBase(prog))
+		dest, truncated := statementStdout(stmt)
+		conditional := stmtMayNotRun(stmt)
+		for _, name := range truncated {
+			printedFiles.invalidate(name, conditional)
+		}
+		var teeFiles []string
+		var teeAppend bool
+		if prog == "tee" {
+			var valid bool
+			teeFiles, teeAppend, valid = teeOperands(rest)
+			if valid && !teeAppend {
+				for _, name := range teeFiles {
+					if name == "-" {
+						// A literal - file may or
+						// may not be truncated,
+						// per teeOperands.
+						printedFiles.invalidate(name, true)
+					} else if !slices.Contains(truncated, name) {
+						printedFiles.invalidate(name, conditional)
+					}
+				}
+			}
+		}
+		copies := prog == "cat" || prog == "tee"
+		var contents pipeContents
+		if copies {
+			var ok bool
+			contents, ok = copyContents(stmt, prog, rest)
+			copies = ok
+		}
+		if copies && dest.file != "" {
+			if contentsEmpty(contents) {
+				if !dest.append {
+					printedFiles.invalidate(dest.file, conditional)
+				}
+			} else {
+				printedFiles.write(dest.file, contents.hosts, contents.possibleHosts,
+					contents.vars, contents.possibleVars,
+					contents.externalVars, contents.possibleExternalVars,
+					dest.append && !slices.Contains(truncated, dest.file), conditional,
+					contents.text, contents.possibleText)
+			}
+		}
+		if prog == "tee" && copies {
+			for _, name := range teeFiles {
+				if name == dest.file {
+					continue
+				}
+				if contentsEmpty(contents) {
+					if !teeAppend && name != "-" {
+						printedFiles.invalidate(name, conditional)
+					}
+					continue
+				}
+				if name == "-" {
+					// GNU tee writes the literal -
+					// file; BusyBox and older GNU tee
+					// write stdout instead, so the
+					// copied contents are only
+					// possible in that file. A
+					// truncating write also leaves
+					// the prior contents possible,
+					// which the conditional write
+					// path records.
+					teeText := joinRetainedText(printedFiles.budget(), contents.possibleText, contents.text, false)
+					printedFiles.write(name, nil,
+						append(append([]string(nil), contents.possibleHosts...), contents.hosts...),
+						nil, append(append([]string(nil), contents.possibleVars...), contents.vars...),
+						nil, append(append([]printedVarUse(nil), contents.possibleExternalVars...), contents.externalVars...),
+						teeAppend, conditional || !teeAppend, "", teeText)
+					continue
+				}
+				printedFiles.write(name, contents.hosts, contents.possibleHosts,
+					contents.vars, contents.possibleVars,
+					contents.externalVars, contents.possibleExternalVars,
+					teeAppend && !slices.Contains(truncated, name), conditional,
+					contents.text, contents.possibleText)
+			}
+		}
+	}
 	// addSegment records a non-assignment segment, or a temporary
 	// value supplied to one statement when assignVar is set (a
 	// prefix assignment, an env wrapper assignment, or a nested
@@ -4467,6 +7858,25 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			uses = append(uses, shellVarUse{name: ref, pos: pos, skipped: skipped, segment: segment})
 		}
 	}
+	// addExternalUses records printed-file variable dependencies a
+	// consumer charged. One whose producing assignment was checked
+	// at or above this shell is an external use, so an assignment
+	// made after the write does not keep its segment alive. One
+	// checked only inside a deeper reading may still be supplied
+	// by an assignment here, so it is an ordinary use.
+	addExternalUses := func(externalVars []printedVarUse) {
+		for _, v := range externalVars {
+			if v.parentDepth <= depth || v.resolved {
+				uses = append(uses, shellVarUse{
+					name: v.name, pos: pos, segment: -1,
+					external: true, parentDepth: v.parentDepth,
+					resolved: v.resolved,
+				})
+			} else {
+				uses = append(uses, shellVarUse{name: v.name, pos: pos, segment: -1})
+			}
+		}
+	}
 	// addPrefixAssignSegments splits the prefix assignments of a
 	// nested shell statement into one segment each, so a value read
 	// only by a skipped preview inside the payload is filtered like
@@ -4530,7 +7940,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 	// values are local to the statement, not reads of parent
 	// variables. assignSegIdx, when set, ties each prefix assignment
 	// value read to its segment.
-	addPayloadUses := func(call *syntax.CallExpr, stmt *syntax.Stmt, subSkippedOnly, subOther map[string]bool, positionalCount int, assignSegIdx []int, localNames map[string]bool) {
+	addPayloadUses := func(call *syntax.CallExpr, stmt *syntax.Stmt, subSkippedOnly, subOther map[string]bool, subExternal map[string]int, positionalCount int, assignSegIdx []int, localNames map[string]bool) {
 		prefixNames := map[string]bool{}
 		for _, a := range call.Assigns {
 			if a.Name != nil {
@@ -4562,6 +7972,12 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		for name := range subSkippedOnly {
 			record(name, true)
 		}
+		for name, parentDepth := range subExternal {
+			uses = append(uses, shellVarUse{
+				name: name, pos: pos, segment: -1,
+				external: true, parentDepth: parentDepth,
+			})
+		}
 		if assignSegIdx != nil {
 			for i, a := range call.Assigns {
 				addUses(collectParamRefs(assignValueWords(a)...), false, assignSegIdx[i])
@@ -4577,13 +7993,12 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			}
 			addUses(collectParamRefs(words...), false, -1)
 		}
-		if stmt != nil {
-			for _, r := range stmt.Redirs {
-				if w := redirInlineWord(r); w != nil {
-					addUses(collectParamRefs(w), false, -1)
-				}
-			}
-		}
+		// Heredoc and here-string variables are not recorded
+		// here: they count only when the payload actually
+		// consumes its stdin through a request, which the inner
+		// classification reports through its other-use
+		// variables. A heredoc a printed command merely carries
+		// charges no assignment.
 	}
 	// addAssignmentSegments splits an assignment-only statement or an
 	// assignment builtin into one segment per assignment, recording the
@@ -4649,6 +8064,49 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 	}
 
 	prints := terminalPrints(f)
+	// A function named echo or printf replaces the builtin, an
+	// exec redirect sends later prints to its file, and exported
+	// variables are readable by any external program the shell
+	// runs, so none of those reads as unused print.
+	printFuncs := map[string]bool{}
+	type execRedir struct {
+		offset int
+		file   string
+	}
+	var execRedirs []execRedir
+	type exportedVar struct {
+		offset int
+		name   string
+	}
+	var exportedVars []exportedVar
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.FuncDecl:
+			if x.Name != nil && (x.Name.Value == "echo" || x.Name.Value == "printf") {
+				printFuncs[x.Name.Value] = true
+			}
+		case *syntax.DeclClause:
+			if x.Variant != nil && x.Variant.Value == "export" {
+				for _, a := range append(x.Assigns, x.Args...) {
+					if a.Name != nil {
+						exportedVars = append(exportedVars, exportedVar{int(x.Pos().Offset()), a.Name.Value})
+					}
+				}
+			}
+		case *syntax.Stmt:
+			if call, ok := x.Cmd.(*syntax.CallExpr); ok && len(call.Args) >= 1 && len(call.Args) <= 2 {
+				if w := callWordOf(call.Args[len(call.Args)-1]); w.Literal && w.Value == "exec" {
+					for _, r := range x.Redirs {
+						if name, ok := redirectFileName(r); ok &&
+							(r.Op == syntax.RdrOut || r.Op == syntax.AppOut || r.Op == syntax.ClbOut) {
+							execRedirs = append(execRedirs, execRedir{int(x.Pos().Offset()), name})
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
 	syntax.Walk(f, func(n syntax.Node) bool {
 		if wi, ok := n.(*syntax.WordIter); ok {
 			// Loop items assign the loop variable, so they filter
@@ -4675,6 +8133,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			// export, readonly, declare, local, and typeset parse
 			// as a declare clause, one assignment per argument.
 			pos++
+			applyRedirectWrites(stmt, "", nil)
 			addAssignList(decl.Assigns)
 			addAssignList(decl.Args)
 			addHeredocSegments(stmt)
@@ -4682,11 +8141,47 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		}
 		call, ok := stmt.Cmd.(*syntax.CallExpr)
 		if !ok {
+			// A redirect-only statement (> urls.txt) still
+			// truncates its file.
+			if len(stmt.Redirs) > 0 {
+				applyRedirectWrites(stmt, "", nil)
+			}
+			// A compound stage a pipe or redirect feeds
+			// (cat urls.txt | while read u; do curl -X
+			// POST "$u"; done, { xargs curl -X POST; } <
+			// urls.txt) carries its stdin into inner
+			// commands the walk judges against inherited
+			// stdin instead, so the contents charge here
+			// when the compound ties them to a request.
+			if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); pipeFed[stmt] || ownStdin {
+				if statementStdinConsumption(stmt) == stdinConfirmed {
+					cHosts, cPossibleHosts, cVars, cPossibleVars,
+						cExternalVars, cPossibleExternalVars, _, _ := stmtStdin(stmt)
+					// The compound body does not render
+					// shallowly, so whether its child
+					// request mutates, and with it
+					// whether possible contents charge,
+					// is judged from the children. A
+					// read-only child still credits no
+					// baseline from possible contents.
+					compoundMutating := compoundChildMutating(stmt, depth, budget)
+					extraHosts = append(extraHosts, cHosts...)
+					addUses(cVars, false, -1)
+					addExternalUses(cExternalVars)
+					if compoundMutating {
+						mutating = true
+						extraHosts = append(extraHosts, cPossibleHosts...)
+						addUses(cPossibleVars, false, -1)
+						addExternalUses(cPossibleExternalVars)
+					}
+				}
+			}
 			return true
 		}
 		pos++
 		if len(call.Args) == 0 {
 			// Assignment-only statement (e.g. OUT=$(adb ...) or URL=https://...).
+			applyRedirectWrites(stmt, "", nil)
 			addAssignmentSegments(call, nil, stmt)
 			return true
 		}
@@ -4698,6 +8193,180 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		readings, readingsIncomplete := unwrapReadings(words)
 		prog, rest, wrappers := readings[0].prog, readings[0].rest, readings[0].wrappers
 		refs := slices.Concat(callParamRefs(call, stmt), envParamRefs(wrappers...), envParamRefs(rest...))
+		shallow := renderStmtShallow(stmt)
+		if slices.ContainsFunc(readings, func(r wrappedCommand) bool { return r.commandText }) {
+			// ssh, gdb and make readings are judged in their own
+			// context, not by the wrapper statement: hosts come
+			// from the commands they run, so the ssh destination
+			// and a printed request in one reading are not
+			// charged to another, and an invocation with no
+			// explicit command names no host at all. Marking the
+			// statement skipped makes this host list the one the
+			// caller uses, instead of rescanning the whole
+			// rendered command. Readings left out stay
+			// conservative: a mutation of every host named.
+			skippedNonHTTP = true
+			otherVars := map[string]bool{}
+			skippedVars := map[string]bool{}
+			applyRedirectWrites(stmt, prog, rest)
+			stdinHosts, stdinPossibleHosts, stdinVars, stdinPossibleVars,
+				stdinExternalVars, stdinPossibleExternalVars, stdinText, stdinPossibleText := stmtStdin(stmt)
+			var externalVars []printedVarUse
+			for _, r := range readings {
+				if r.text != "" {
+					// The reading runs in its own filesystem
+					// context: a local command (gdb, make, an
+					// ssh proxy or local command) shares the
+					// printed files here, in execution order,
+					// so a write in an earlier reading feeds a
+					// later one, while a remote command gets a
+					// fresh map so no local file describes a
+					// remote one and no remote write feeds a
+					// later local consumer. Stdin crosses
+					// either way, resolved from this
+					// statement's redirects, and is charged
+					// only where a real HTTP consumer inside
+					// the reading reads it.
+					rCtx := shellClassifyContext{
+						files:                     readingFiles(r),
+						stdinHosts:                stdinHosts,
+						stdinPossibleHosts:        stdinPossibleHosts,
+						stdinText:                 stdinText,
+						stdinPossibleText:         stdinPossibleText,
+						stdinVars:                 stdinVars,
+						stdinPossibleVars:         stdinPossibleVars,
+						stdinExternalVars:         stdinExternalVars,
+						stdinPossibleExternalVars: stdinPossibleExternalVars,
+						conditional:               stmtMayNotRun(stmt),
+						budget:                    budget,
+					}
+					rHosts, rMut, rOther, rSkipped, rExternal := convertedReadingAction(r, depth, rCtx)
+					extraHosts = append(extraHosts, rHosts...)
+					mutating = mutating || rMut
+					if xs := xargsWrapperState(r.wrappers); xs.present && !xs.exits &&
+						!xs.argFile && argumentReadingConsumes(r, depth, xs.replace, xs.hasReplace) {
+						// An xargs parent feeds this
+						// converted command its input
+						// lines as arguments appended
+						// to the command text, not as
+						// its stdin, so the conversion
+						// must not lose that provenance:
+						// xargs ssh jump curl -X POST
+						// mutates the host the lines
+						// name.
+						extraHosts = append(extraHosts, stdinHosts...)
+						for _, name := range stdinVars {
+							otherVars[name] = true
+						}
+						externalVars = append(externalVars, stdinExternalVars...)
+						if rMut {
+							extraHosts = append(extraHosts, stdinPossibleHosts...)
+							for _, name := range stdinPossibleVars {
+								otherVars[name] = true
+							}
+							externalVars = append(externalVars, stdinPossibleExternalVars...)
+						}
+						if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); !ownStdin && !pipeFed[stmt] && ctx.stdinConsumed != nil {
+							*ctx.stdinConsumed = true
+						}
+					}
+					for name := range rOther {
+						otherVars[name] = true
+					}
+					for name := range rSkipped {
+						skippedVars[name] = true
+					}
+					externalVars = append(externalVars, rExternal...)
+					continue
+				}
+				if r.commandText {
+					continue
+				}
+				// An alternative wrapper interpretation of the
+				// same words, judged by its own command line.
+				altText := joinRemoteWords(slices.Concat([]callWord{{Value: r.prog, Literal: true}}, r.rest))
+				altMutating := readingMutatesHTTP(r, altText, nil, depth, budget)
+				if altMutating {
+					mutating = true
+					addSegment(shallow, "")
+					addUses(refs, false, -1)
+				} else if httpClientProgs[strings.ToLower(r.prog)] || isScriptInterpreter(strings.ToLower(r.prog)) {
+					extractHostsFromText(altText, func(h string) { extraHosts = append(extraHosts, h) })
+				}
+				if httpClientProgs[strings.ToLower(r.prog)] {
+					inputHosts, inputVars, inputExternalVars := consumeReadingInputs(shellClassifyContext{
+						files: readingFiles(r), stdinHosts: stdinHosts,
+						stdinPossibleHosts: stdinPossibleHosts,
+						stdinVars:          stdinVars, stdinPossibleVars: stdinPossibleVars,
+						stdinExternalVars:         stdinExternalVars,
+						stdinPossibleExternalVars: stdinPossibleExternalVars,
+					}, r.prog, r.rest, altMutating)
+					extraHosts = append(extraHosts, inputHosts...)
+					for _, name := range inputVars {
+						otherVars[name] = true
+					}
+					externalVars = append(externalVars, inputExternalVars...)
+				}
+			}
+			augmentPrintedFiles(call, wrappers)
+			addExternalUses(externalVars)
+			if readingsIncomplete {
+				mutating = true
+				addSegment(shallow, "")
+				addUses(refs, false, -1)
+			}
+			// A value supplied to the statement counts only when
+			// a converted command actually reads it through a
+			// real request: segment those prefix and wrapper
+			// assignments, and record every other variable the
+			// statement expands (the ssh destination, an option
+			// operand) as a skipped use, so an assignment feeding
+			// only those drops its host.
+			localNames := map[string]bool{}
+			for _, a := range call.Assigns {
+				if a.Name != nil {
+					localNames[a.Name.Value] = true
+					if otherVars[a.Name.Value] {
+						idx := addSegment(renderAssignSegment(a), a.Name.Value)
+						addUses(collectParamRefs(assignValueWords(a)...), false, idx)
+					}
+				}
+			}
+			seenWrapper := map[string]bool{}
+			var supplied []callWord
+			for _, r := range readings {
+				for _, w := range r.wrappers {
+					key := w.Value + "\x00" + strconv.FormatBool(w.AssignLike)
+					if seenWrapper[key] {
+						continue
+					}
+					seenWrapper[key] = true
+					if w.AssignLike {
+						if m := shellAssignNameRe.FindStringSubmatch(w.Value); m != nil {
+							localNames[m[1]] = true
+							if otherVars[m[1]] {
+								supplied = append(supplied, w)
+							}
+						}
+					}
+				}
+			}
+			addWrapperWords(supplied, true)
+			for name := range otherVars {
+				uses = append(uses, shellVarUse{name: name, pos: pos, segment: -1, local: localNames[name]})
+			}
+			for name := range skippedVars {
+				if !otherVars[name] {
+					uses = append(uses, shellVarUse{name: name, pos: pos, skipped: true, segment: -1, local: localNames[name]})
+				}
+			}
+			for _, name := range refs {
+				if !otherVars[name] {
+					addUses([]string{name}, true, -1)
+				}
+			}
+			return true
+		}
 		// The first reading is classified below. When another one mutates, or
 		// some were left out, the statement counts as a mutation of every host
 		// it names. Every reading is classified, not just until the
@@ -4723,6 +8392,451 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			addSegment(stmtShallow, "")
 			addUses(refs, false, -1)
 		}
+		if len(call.Args) > 0 && strings.Contains(callWordOf(call.Args[0]).Value, "/") {
+			// An external program reads the exported
+			// environment, so an exported value is on its
+			// way to another program even when the shell
+			// only prints it.
+			for _, ev := range exportedVars {
+				if ev.offset < int(stmt.Pos().Offset()) {
+					addUses([]string{ev.name}, false, -1)
+				}
+			}
+		}
+
+		if (prog == "echo" && !printFuncs["echo"]) || (prog == "printf" && !printFuncs["printf"] &&
+			len(rest) > 0 && rest[0].Literal && !slices.ContainsFunc(rest, func(w callWord) bool {
+			return w.Literal && strings.HasPrefix(w.Value, "-v")
+		})) {
+			// Printed text sends no request: it names no host,
+			// records no baseline and requires none. printf -v
+			// assigns instead of printing, so it stays a segment
+			// for a later request that reads the variable. A
+			// nested command substitution still walks below.
+			// Printed output that a later pipeline stage sends
+			// as a request is request text, not unused print:
+			// its host is the host that stage mutates or reads.
+			// Printed request text written to a file is
+			// remembered under that file, with the variables
+			// the print read: replacing on >, appending on >>,
+			// and merging when the write may not run, so a
+			// conditional overwrite keeps the possible earlier
+			// contents. Only the file descriptor 1 finally
+			// points at receives the print; earlier and
+			// other-fd truncating redirects replace their
+			// files with nothing the guard can read. The
+			// record names no host yet:
+			// only a later HTTP invocation consuming the file
+			// on this filesystem charges its destination and
+			// the variables that supplied it.
+			// The printed contents are the command's
+			// stdout, constructed from its format and
+			// flags, not its joined arguments: printf
+			// '%s\n' 'curl ...' prints the curl command
+			// and echo -n prints no -n. Hosts are read
+			// from that output, so an argument the
+			// format never prints names no host, and a
+			// host the format assembles from parts is
+			// still found whole.
+			dest, truncated := statementStdout(stmt)
+			if dest.file == "" {
+				// An earlier exec redirect sends this
+				// print to its file instead of the pipe.
+				for _, er := range execRedirs {
+					if er.offset < int(stmt.Pos().Offset()) {
+						dest = stdoutDest{file: er.file, append: true}
+					}
+				}
+			}
+			var printBudget *retainedTextBudget
+			if dest.file != "" || dest.pipe {
+				printBudget = printedFiles.budget()
+			}
+			printedOutput := printedStdout(prog, rest, printBudget)
+			var fileHosts []string
+			extractHostsFromText(printedOutput, func(h string) { fileHosts = append(fileHosts, h) })
+			printVars := collectParamRefs(call.Args...)
+			printedText := printedOutput
+			// Descriptor 1 is resolved through every redirect
+			// in order, duplication included: echo text
+			// 3>req.cfg 1>&3 prints into req.cfg, and only
+			// the file descriptor 1 finally points at
+			// receives the print. Every other file a
+			// truncating redirect opened was emptied before
+			// the print ran. When descriptor 1 still points
+			// at the pipe, the printed text is the upstream
+			// contents for the next pipeline stage.
+			conditional := stmtMayNotRun(stmt)
+			if dest.file != "" || dest.pipe {
+				// Retained printed text is bounded
+				// like copied text; the hosts above
+				// were read from the full output
+				// before any cap.
+				printedText = capRetainedText(printedFiles.budget(), printedText)
+			}
+			for _, file := range truncated {
+				if file != dest.file {
+					printedFiles.invalidate(file, conditional)
+				}
+			}
+			if dest.file != "" {
+				printedFiles.write(dest.file, fileHosts, nil, printVars, nil, nil, nil,
+					dest.append && !slices.Contains(truncated, dest.file),
+					conditional, printedText, "")
+			}
+			if dest.pipe {
+				// Print arguments expand against the
+				// shell state before this statement: a
+				// prefix or wrapper assignment supplied
+				// to the print itself (CFG=url printf
+				// '%s' "$CFG") is not in effect for that
+				// expansion, so it must not supply the
+				// printed value. A preceding standalone
+				// assignment still resolves through the
+				// variable dependency recorded here.
+				recordPipeStdout(stmt, pipeContents{
+					hosts: append([]string(nil), fileHosts...),
+					vars:  printVars,
+					text:  printedText,
+				})
+			}
+			// The same expansion order applies to a file
+			// write: capture printed variables against the
+			// preceding shell state only, not against this
+			// statement's prefix or wrapper assignments.
+			augmentPrintedFiles(nil, nil)
+			if printedFeedsHTTP[stmt] && dest.file == "" {
+				addSegment(shallow, "")
+				addUses(refs, false, -1)
+				return true
+			}
+			if scriptProg, ok := printedScriptFeeds[stmt]; ok && dest.pipe {
+				// The printed text runs as script
+				// source downstream, so it counts
+				// only for the request it makes: a
+				// piped curl -X POST charges its
+				// host as a mutation, a bare URL or
+				// print-only script charges nothing.
+				scriptHosts, scriptMut, request := classifyScriptText(scriptProg,
+					printedText, depth, shellClassifyContext{
+						files: printedFiles.clone(), conditional: conditional,
+						budget: budget,
+					})
+				if request {
+					extraHosts = append(extraHosts, scriptHosts...)
+					if scriptMut {
+						mutating = true
+					}
+					addUses(refs, false, -1)
+				} else {
+					skippedNonHTTP = true
+					addUses(refs, true, -1)
+				}
+				return true
+			}
+			skippedNonHTTP = true
+			addUses(refs, true, -1)
+			return true
+		}
+
+		// Output redirects truncate their files before the
+		// command runs, whatever the command is, so a later
+		// consumer no longer reads the printed request that was
+		// there. This runs before consumption below: a statement
+		// that truncates the file it also names as input reads
+		// the truncated file.
+		applyRedirectWrites(stmt, prog, rest)
+		if base := strings.ToLower(wrapperProgramBase(prog)); base == "cat" || base == "tee" {
+			// A cat or tee stage hands its copied input to
+			// the next pipeline stage when descriptor 1
+			// still points at the pipe.
+			if dest, _ := statementStdout(stmt); dest.pipe {
+				if contents, ok := copyContents(stmt, base, rest); ok {
+					recordPipeStdout(stmt, contents)
+				}
+			}
+		}
+		augmentPrintedFiles(call, wrappers)
+		stdinHosts, stdinPossibleHosts, stdinVars, stdinPossibleVars,
+			stdinExternalVars, stdinPossibleExternalVars, stdinText, stdinPossibleText := stmtStdin(stmt)
+		consumeCtx := shellClassifyContext{
+			files: printedFiles, stdinHosts: stdinHosts,
+			stdinPossibleHosts: stdinPossibleHosts,
+			stdinText:          stdinText, stdinPossibleText: stdinPossibleText,
+			stdinVars: stdinVars, stdinPossibleVars: stdinPossibleVars,
+			stdinExternalVars:         stdinExternalVars,
+			stdinPossibleExternalVars: stdinPossibleExternalVars,
+		}
+		if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); !ownStdin && !pipeFed[stmt] {
+			// The stdin on offer is the inherited one, so a
+			// consumer here is what the caller is waiting to
+			// hear about.
+			consumeCtx.stdinConsumed = ctx.stdinConsumed
+		}
+		scriptStdinHandled := false
+		if level := statementStdinConsumption(stmt); level != stdinNone {
+			// A statement that consumes its stdin as
+			// request arguments or request text (xargs
+			// curl, a raw transport, an HTTP client stdin
+			// option, shell data flow into a request)
+			// charges the contents that stdin carries,
+			// whether a pipeline stage copied them there,
+			// a redirect named the printed file, or this
+			// command inherited them: cat urls.txt |
+			// xargs curl -X POST, xargs curl < urls.txt and
+			// cat req.cfg | nc host port name their
+			// destination only in those contents. A consumer
+			// that never reads stdin (sh -c 'true' fed a
+			// copied file, python3 -c 'pass', a client whose
+			// destination is in its own arguments) charges
+			// nothing, so it credits no baseline. Possible
+			// contents count only when the consumer mutates.
+			// A raw transport sends whatever request text
+			// reaches it, so copied contents make it a
+			// possible mutation of the host they name.
+			//
+			// Possible consumption (a shell or interpreter
+			// reading its script from stdin, code that
+			// reads stdin with no request in sight) is
+			// weaker: reading script source sends no
+			// request by itself, so its contents charge
+			// only when the consumer mutates, never as
+			// read-only baseline evidence. Script text the
+			// statement itself carries, in a heredoc or
+			// here-string, is classified as code instead:
+			// the request it makes charges, a comment or
+			// print-only script does not.
+			consumerMutating := secondaryMutating ||
+				commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth, budget)
+			if rawHTTPTransportProgs[strings.ToLower(wrapperProgramBase(prog))] &&
+				(len(stdinHosts) > 0 || len(stdinPossibleHosts) > 0 ||
+					len(stdinVars) > 0 || len(stdinPossibleVars) > 0 ||
+					len(stdinExternalVars) > 0 || len(stdinPossibleExternalVars) > 0) {
+				consumerMutating = true
+			}
+			scriptText := stdinText
+			heredocScript := false
+			if level == stdinPossible {
+				for _, redir := range stmt.Redirs {
+					switch {
+					case redir.Hdoc != nil:
+						scriptText = renderWordShallow(redir.Hdoc)
+						heredocScript = true
+					case redir.Op == syntax.WordHdoc && redir.Word != nil:
+						// The here-string contents
+						// are the decoded word, as
+						// stdinSourceFull records
+						// them, not the quoted
+						// spelling.
+						scriptText = renderWordUnquotedShallow(redir.Word)
+						heredocScript = true
+					}
+				}
+			}
+			if level == stdinPossible && scriptConsumerProg(stmt) != "" &&
+				(scriptText != "" || stdinPossibleText != "" ||
+					(printedFiles.textOverflow() &&
+						(len(stdinHosts) > 0 || len(stdinPossibleHosts) > 0))) {
+				scriptStdinHandled = heredocScript
+				scriptHosts, scriptMut, request := classifyScriptText(prog,
+					scriptText, depth, shellClassifyContext{
+						files: printedFiles.clone(), conditional: stmtMayNotRun(stmt),
+						budget: budget,
+					})
+				if request {
+					extraHosts = append(extraHosts, scriptHosts...)
+					addUses(stdinVars, false, -1)
+					addExternalUses(stdinExternalVars)
+					if scriptMut {
+						mutating = true
+					}
+					if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); !ownStdin && !pipeFed[stmt] && ctx.stdinConsumed != nil {
+						*ctx.stdinConsumed = true
+					}
+				}
+				if stdinPossibleText != "" {
+					// Possible script contents charge
+					// only a mutation they may make,
+					// never a read-only baseline.
+					possibleHosts, possibleMut, possibleRequest := classifyScriptText(prog,
+						stdinPossibleText, depth, shellClassifyContext{
+							files: printedFiles.clone(), conditional: true,
+							budget: budget,
+						})
+					if possibleRequest && possibleMut {
+						extraHosts = append(extraHosts, possibleHosts...)
+						addUses(stdinPossibleVars, false, -1)
+						addExternalUses(stdinPossibleExternalVars)
+						mutating = true
+					}
+				}
+				if printedFiles.textOverflow() {
+					// The script text was capped, so a
+					// request past the cap is
+					// uninspected: the hosts its full
+					// contents named still charge,
+					// and the incomplete verdict at
+					// return keeps them from baseline
+					// credit.
+					extraHosts = append(extraHosts, stdinHosts...)
+					extraHosts = append(extraHosts, stdinPossibleHosts...)
+					addUses(stdinVars, false, -1)
+					addUses(stdinPossibleVars, false, -1)
+					addExternalUses(stdinExternalVars)
+					addExternalUses(stdinPossibleExternalVars)
+				}
+			} else if level == stdinConfirmed || consumerMutating {
+				if consumerMutating {
+					mutating = true
+				}
+				if !stdinBodyOnlyWithDestination(prog, rest) {
+					extraHosts = append(extraHosts, stdinHosts...)
+					addUses(stdinVars, false, -1)
+					addExternalUses(stdinExternalVars)
+					if consumerMutating {
+						extraHosts = append(extraHosts, stdinPossibleHosts...)
+						addUses(stdinPossibleVars, false, -1)
+						addExternalUses(stdinPossibleExternalVars)
+					}
+				}
+				if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); !ownStdin && !pipeFed[stmt] && ctx.stdinConsumed != nil {
+					*ctx.stdinConsumed = true
+				}
+			}
+		}
+		// A cd the guard can read moves where later relative
+		// names resolve; a cd it cannot, or one that may not
+		// run, leaves the directory unknown, so later names
+		// match printed files by base name instead of exactly.
+		if prog == "cd" || prog == "pushd" || prog == "popd" {
+			dir := ""
+			for _, w := range rest {
+				if w.Literal && strings.HasPrefix(w.Value, "-") && w.Value != "-" {
+					continue
+				}
+				dir = commandWordText(w)
+				break
+			}
+			if prog == "popd" || dir == "" || dir == "-" || stmtConditional(stmt) {
+				printedFiles.cwd = printedUnknownCwd
+			} else if key, unresolved, uncertain := printedFiles.resolvePrintedPath(dir); unresolved || uncertain {
+				printedFiles.cwd = printedUnknownCwd
+			} else {
+				printedFiles.cwd = key
+			}
+		}
+		// A direct HTTP invocation consuming request text from
+		// stdin or from a file an earlier print wrote: collect
+		// that destination from the invocation's own options,
+		// in this filesystem. Option-shaped text handed to a
+		// program that sends no request (sh -c 'echo -K
+		// req.cfg', whose payload classification below sees the
+		// echo for what it is) charges nothing. The statement
+		// segment below still carries the hosts the statement
+		// itself names.
+		for _, r := range readings {
+			inputHosts, inputVars, inputExternalVars := consumeReadingInputs(consumeCtx, r.prog, r.rest,
+				commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth, budget))
+			extraHosts = append(extraHosts, inputHosts...)
+			addUses(inputVars, false, -1)
+			addExternalUses(inputExternalVars)
+			for _, file := range outputFileNames(r.prog, r.rest) {
+				printedFiles.outputOverwrite(file)
+			}
+		}
+		if base := strings.ToLower(wrapperProgramBase(prog)); base == "find" || base == "parallel" {
+			var children []execChild
+			if base == "find" {
+				children = findExecChildren(rest)
+			} else {
+				children = parallelChildren(rest)
+			}
+			for _, child := range children {
+				childReadings, _ := unwrapReadings(child.words)
+				for _, r := range childReadings {
+					if r.text != "" {
+						continue
+					}
+					childCtx := consumeCtx
+					childCtx.files = readingFiles(r)
+					inputHosts, inputVars, inputExternalVars := consumeReadingInputs(childCtx, r.prog, r.rest,
+						readingMutatesHTTP(r, joinRemoteWords(child.words), nil, depth, budget))
+					extraHosts = append(extraHosts, inputHosts...)
+					addUses(inputVars, false, -1)
+					addExternalUses(inputExternalVars)
+					for _, file := range outputFileNames(r.prog, r.rest) {
+						childCtx.files.outputOverwrite(file)
+					}
+				}
+			}
+		}
+
+		// A find or parallel child whose every converted reading
+		// is printed or otherwise excluded names no host: the
+		// statement segment would put the printed destination
+		// back, so the filtered verdict stands instead.
+		execExcluded := false
+		if base := strings.ToLower(wrapperProgramBase(prog)); base == "find" || base == "parallel" {
+			var children []execChild
+			if base == "find" {
+				children = findExecChildren(rest)
+			} else {
+				children = parallelChildren(rest)
+			}
+			if len(children) > 0 {
+				allExcluded := true
+				for _, child := range children {
+					childReadings, childIncomplete := unwrapReadings(child.words)
+					if childIncomplete || len(childReadings) == 0 {
+						allExcluded = false
+						continue
+					}
+					for _, r := range childReadings {
+						if r.text != "" {
+							rHosts, rMut, rOther, _, rExternal := convertedReadingAction(r, depth, shellClassifyContext{
+								files:                     readingFiles(r),
+								stdinHosts:                stdinHosts,
+								stdinPossibleHosts:        stdinPossibleHosts,
+								stdinText:                 stdinText,
+								stdinPossibleText:         stdinPossibleText,
+								stdinVars:                 stdinVars,
+								stdinPossibleVars:         stdinPossibleVars,
+								stdinExternalVars:         stdinExternalVars,
+								stdinPossibleExternalVars: stdinPossibleExternalVars,
+								conditional:               stmtMayNotRun(stmt),
+								budget:                    budget,
+							})
+							for name := range rOther {
+								addUses([]string{name}, false, -1)
+							}
+							addExternalUses(rExternal)
+							// The child was judged against this
+							// statement's file state, so hosts it
+							// resolved from a printed request
+							// file exist nowhere in the statement
+							// text and a later classification
+							// with fresh file state cannot
+							// recover them. Carry them, and its
+							// mutation, into the result.
+							extraHosts = append(extraHosts, rHosts...)
+							if rMut {
+								mutating = true
+							}
+							if len(rHosts) > 0 || rMut {
+								allExcluded = false
+							}
+						} else if !r.commandText {
+							allExcluded = false
+						}
+					}
+				}
+				if allExcluded {
+					execExcluded = true
+					skippedNonHTTP = true
+				}
+			}
+		}
+		augmentPrintedFiles(call, wrappers)
 
 		if prog == "adb" {
 			skippedNonHTTP = true
@@ -4778,9 +8892,40 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			var subHosts []string
 			var subMut, subSkipped, subOK, subIncomplete, subLiveHTTP bool
 			var subSkippedOnly, subOther map[string]bool
+			var subExternal map[string]int
+			// A nested local shell shares this filesystem: it
+			// reads printed files written outside it, and its
+			// own writes feed later local consumers. Its cwd
+			// is its own, so a cd inside keys its writes
+			// under that directory without moving this shell.
+			subStdinConsumed := false
 			if expand {
-				subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther, subLiveHTTP = classifyShellCommandWithBudget(payload, payloadDepth, budget)
+				subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther, subExternal, subLiveHTTP = classifyShellCommandCtx(payload, payloadDepth, shellClassifyContext{
+					files: printedFiles.clone(), stdinHosts: stdinHosts,
+					stdinPossibleHosts: stdinPossibleHosts,
+					stdinText:          stdinText, stdinPossibleText: stdinPossibleText,
+					stdinVars: stdinVars, stdinPossibleVars: stdinPossibleVars,
+					stdinExternalVars:         stdinExternalVars,
+					stdinPossibleExternalVars: stdinPossibleExternalVars,
+					conditional:               stmtMayNotRun(stmt), stdinConsumed: &subStdinConsumed,
+					budget: budget,
+				})
 				done()
+				if subStdinConsumed && ctx.stdinConsumed != nil {
+					if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); !ownStdin && !pipeFed[stmt] {
+						*ctx.stdinConsumed = true
+					}
+				}
+				// A nonempty payload that could not be
+				// classified at all, because it did not
+				// parse or the nesting depth ran out, is
+				// incomplete, not read-only: the text
+				// check below misses an implicit HTTPie
+				// body item, and a payload that resembles
+				// echo was never confirmed as printed
+				// text. An empty payload runs nothing and
+				// keeps its verdict, as does one that
+				// classified successfully.
 				incomplete = incomplete || subIncomplete || (!subOK && strings.TrimSpace(payload) != "")
 			}
 			if !subOK && textMatchesMutatingHTTP(shellPayloadWithArgs(payload, rest[payloadIdx+1:])) {
@@ -4818,9 +8963,13 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 					positionalCount = 0
 				}
 				var assignSegIdx []int
+				// Hosts the payload resolved from printed files
+				// or stdin appear nowhere in the supplied words,
+				// so they carry over whether or not the payload
+				// also skipped a statement.
+				extraHosts = append(extraHosts, subHosts...)
 				if subSkipped {
 					skippedNonHTTP = true
-					extraHosts = append(extraHosts, subHosts...)
 					// Trusting only the filtered child host
 					// list would erase a real destination
 					// supplied to this shell as a literal
@@ -4858,19 +9007,39 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 							}
 						}
 					}
-					addHeredocSegments(stmt)
+					if subStdinConsumed {
+						addHeredocSegments(stmt)
+					}
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
 				}
 				localNames := addWrapperWords(wrappers, subSkipped)
-				addPayloadUses(call, stmt, subSkippedOnly, subOther, positionalCount, assignSegIdx, localNames)
+				addPayloadUses(call, stmt, subSkippedOnly, subOther, subExternal, positionalCount, assignSegIdx, localNames)
+				augmentPrintedFiles(call, wrappers)
 				return true
 			}
 		}
 
 		if payload, hasPayload := extractEvalPayload(prog, rest); hasPayload {
-			subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther, subLiveHTTP := classifyShellCommandWithBudget(payload, depth+1, budget)
+			// Eval runs in this shell, so its printed files and
+			// its cd persist here exactly as written.
+			subStdinConsumed := false
+			subHosts, subMut, subSkipped, subOK, subIncomplete, subSkippedOnly, subOther, subExternal, subLiveHTTP := classifyShellCommandCtx(payload, depth+1, shellClassifyContext{
+				files: printedFiles, stdinHosts: stdinHosts,
+				stdinPossibleHosts: stdinPossibleHosts,
+				stdinText:          stdinText, stdinPossibleText: stdinPossibleText,
+				stdinVars: stdinVars, stdinPossibleVars: stdinPossibleVars,
+				stdinExternalVars:         stdinExternalVars,
+				stdinPossibleExternalVars: stdinPossibleExternalVars,
+				conditional:               stmtMayNotRun(stmt), stdinConsumed: &subStdinConsumed,
+				budget: budget,
+			})
 			incomplete = incomplete || subIncomplete || (!subOK && strings.TrimSpace(payload) != "")
+			if subStdinConsumed && ctx.stdinConsumed != nil {
+				if _, _, _, _, _, _, ownStdin := printedFiles.stdinSource(stmt); !ownStdin && !pipeFed[stmt] {
+					*ctx.stdinConsumed = true
+				}
+			}
 			if subOK {
 				if subMut {
 					mutating = true
@@ -4880,16 +9049,18 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 				}
 				extraHosts = append(extraHosts, subHosts...)
 				var assignSegIdx []int
+				extraHosts = append(extraHosts, subHosts...)
 				if subSkipped {
 					skippedNonHTTP = true
-					extraHosts = append(extraHosts, subHosts...)
 					// As with a nested shell, a prefix
 					// assignment feeding a real request
 					// in the payload keeps its host, and
 					// one read only by the skipped
 					// preview drops.
 					assignSegIdx = addPrefixAssignSegments(call)
-					addHeredocSegments(stmt)
+					if subStdinConsumed {
+						addHeredocSegments(stmt)
+					}
 					// When the outer shell expanded variables into the eval
 					// string before the child parsed it (e.g. eval "curl -d \"\$U\" '$U'"),
 					// the inner parser sees literal '$U' and cannot tell an
@@ -4905,7 +9076,8 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 					addSegment(shallow, "")
 				}
 				localNames := addWrapperWords(wrappers, subSkipped)
-				addPayloadUses(call, stmt, subSkippedOnly, subOther, -1, assignSegIdx, localNames)
+				addPayloadUses(call, stmt, subSkippedOnly, subOther, subExternal, -1, assignSegIdx, localNames)
+				augmentPrintedFiles(call, wrappers)
 				return true
 			}
 			if textMatchesMutatingHTTP(payload) {
@@ -4914,17 +9086,24 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			}
 		}
 
-		shallow := renderStmtShallow(stmt)
-		// Flag checks read the selected reading when a wrapper or
-		// launcher supplied it: their option values in the
-		// statement text are not the child's flags. The statement
-		// text stays the host segment below, and the override and
-		// raw-request checks still read it whole.
+		shallow = renderStmtShallow(stmt)
+		// Flag checks read the selected reading when a wrapper, a
+		// launcher or a command-text program supplied it: their
+		// option values in the statement text are not the child's
+		// flags. The statement text stays the host segment below,
+		// and the override and raw-request checks still read it
+		// whole for wrapper and launcher readings.
 		mutationText := shallow
 		if readings[0].text != "" {
 			mutationText = readings[0].text
 		}
-		execExcluded := false
+		mutationRaw, mutationStmt := shallow, stmt
+		if readings[0].commandText && readings[0].text != "" {
+			// A converted reading is judged in its own
+			// context: the statement around it is not its
+			// syntax.
+			mutationRaw, mutationStmt = mutationText, nil
+		}
 		if base := strings.ToLower(wrapperProgramBase(prog)); base == "find" || base == "parallel" {
 			// The exec child may be a launcher whose decoded
 			// destination the statement text never names
@@ -4954,7 +9133,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 		// Bash call; that assignment is filtered by its uses below.
 		if (strings.EqualFold(prog, "sqlmap") || strings.EqualFold(prog, "sqlmap.py")) &&
 			sqlmapDirectMode(rest) &&
-			!commandMatchesMutatingHTTPTexts(prog, rest, mutationText, mutationText, shallow, stmt, depth, budget) {
+			!commandMatchesMutatingHTTPTexts(prog, rest, mutationText, mutationText, mutationRaw, mutationStmt, depth, budget) {
 			skippedNonHTTP = true
 			addUses(refs, true, -1)
 			return true
@@ -4970,10 +9149,43 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			addUses(refs, true, -1)
 			return true
 		}
+		if base := strings.ToLower(wrapperProgramBase(prog)); (base == "cat" || base == "tee") &&
+			!printedFeedsHTTP[stmt] && !secondaryMutating {
+			// Cat and tee copy text; they send no request.
+			// What they copy reaches a host only through a
+			// file record a later consumer reads, or through
+			// a later pipeline stage that sends it, which
+			// printedFeedsHTTP covers. Charging the copy
+			// statement itself would credit a conditional
+			// copy's variable host to a read-only consumer
+			// of a file the copy may never have written, and
+			// charge an unused copy at all.
+			skippedNonHTTP = true
+			addUses(refs, true, -1)
+			// Variables the copied stdin expands are read
+			// by the copy, not by a request: their hosts
+			// travel through the file record, captured at
+			// the write, so the assignment segment drops
+			// here instead of charging at copy time.
+			addUses(stdinVars, true, -1)
+			addUses(stdinPossibleVars, true, -1)
+			return true
+		}
 		if isAssignmentBuiltin(words) {
 			addAssignmentSegments(call, words, stmt)
 		} else if execExcluded {
 			addUses(refs, true, -1)
+		} else if scriptStdinHandled {
+			// The heredoc script was classified as code
+			// above; its text must not also charge as a
+			// destination segment, or a comment naming a
+			// URL would credit a baseline again.
+			var parts []string
+			for _, a := range call.Args {
+				parts = append(parts, renderWordShallow(a))
+			}
+			addSegment(strings.Join(parts, " "), "")
+			addUses(refs, false, -1)
 		} else if !secondaryMutating && !readingsIncomplete && len(readings) == 1 {
 			if keptWords, strippedWords, stdinDataOnly, filtered := filterHTTPClientHostWords(prog, rest); filtered {
 				skippedNonHTTP = true
@@ -5042,7 +9254,7 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 			addSegment(shallow, "")
 			addUses(refs, false, -1)
 		}
-		if commandMatchesMutatingHTTPTexts(prog, rest, mutationText, mutationText, shallow, stmt, depth, budget) {
+		if commandMatchesMutatingHTTPTexts(prog, rest, mutationText, mutationText, mutationRaw, mutationStmt, depth, budget) {
 			mutating = true
 			hasLiveHTTP = true
 		}
@@ -5050,7 +9262,16 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 	})
 
 	dropped := droppedHostSegments(segments, uses)
-	skippedOnlyVars, otherUseVars = shellUseSummary(segments, uses, dropped)
+	skippedOnlyVars, otherUseVars, externalUseVars = shellUseSummary(segments, uses, dropped, depth)
+
+	// Collect hosts only from non-skipped parts of the AST and any inner
+	// HTTP invocations inside adb shell, sh -c, a launcher reading or a
+	// converted ssh, gdb or make reading. Assignment segments whose
+	// value feeds only a skipped invocation are dropped one by one, so
+	// an HTTP assignment sharing the statement, the variable name, or
+	// the loop variable keeps its host. This list is authoritative:
+	// rescanning the rendered command would also name hosts outside
+	// the statements read here.
 	seen := map[string]bool{}
 	addHost := func(h string) {
 		h = canonicalHost(h)
@@ -5063,25 +9284,17 @@ func classifyShellCommandWithBudget(cmd string, depth int, budget *runnerExpansi
 	for _, h := range extraHosts {
 		addHost(h)
 	}
-	if !skippedNonHTTP {
-		// Only the destinations a nested or runner reading decoded
-		// travel back: the caller scans the statement text itself
-		// for the rest.
-		return hosts, mutating, false, true, incomplete, skippedOnlyVars, otherUseVars, hasLiveHTTP
-	}
-
-	// Collect hosts only from non-skipped parts of the AST and any inner
-	// HTTP invocations inside adb shell / sh -c. Assignment segments
-	// whose value feeds only a skipped invocation are dropped one by
-	// one, so an HTTP assignment sharing the statement, the variable
-	// name, or the loop variable keeps its host.
 	for i, seg := range segments {
 		if dropped[i] {
 			continue
 		}
 		extractHostsFromText(seg.text, addHost)
 	}
-	return hosts, mutating, true, true, incomplete, skippedOnlyVars, otherUseVars, hasLiveHTTP
+	// Retained script text that overflowed its budget was not
+	// fully inspected, so the classification is incomplete: its
+	// hosts still charge, and completing it records no baseline.
+	incomplete = incomplete || printedFiles.textOverflow()
+	return hosts, mutating, skippedNonHTTP, true, incomplete, skippedOnlyVars, otherUseVars, externalUseVars, hasLiveHTTP
 }
 
 // curlExtraBoolLongFlags covers common no-argument curl long options not listed
@@ -5191,6 +9404,25 @@ func filterHTTPClientHostWords(prog string, rest []callWord) (kept, stripped []c
 		return rest, nil, false, false
 	}
 	return kept, stripped, stdinDataOnly, true
+}
+
+// stdinBodyOnlyWithDestination reports whether an HTTP client reads
+// its stdin only as request body data while its destination is
+// already in its arguments: a host named in that body is sent as
+// data, not connected to, so it charges no baseline. With no
+// destination in the arguments the contents are the only place a
+// destination can come from and still charge.
+func stdinBodyOnlyWithDestination(prog string, rest []callWord) bool {
+	kept, _, stdinDataOnly, ok := splitHTTPClientWords(prog, rest, false)
+	if !ok || !stdinDataOnly {
+		return false
+	}
+	for _, w := range kept {
+		if w.option == "" && !strings.HasPrefix(w.Value, "-") {
+			return true
+		}
+	}
+	return false
 }
 
 // splitHTTPClientWords is the option walk of filterHTTPClientHostWords. ok is
@@ -6180,7 +10412,7 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 
 	budget := newRunnerExpansionBudget()
 	if cmd, isShell := extractShellCommandText(toolName, input, renderedText); isShell {
-		astHosts, astMut, skippedNonHTTP, parsed, astIncomplete, _, _, _ := classifyShellCommandWithBudget(cmd, 0, budget)
+		astHosts, astMut, _, parsed, astIncomplete, _, _, _ := classifyShellCommandWithBudget(cmd, 0, budget)
 		// A raw request line or a method override header mutates whatever
 		// program carries it, including one the walk does not read as an HTTP
 		// client (openssl s_client, nc, a here-string), so the command text is
@@ -6189,25 +10421,18 @@ func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedTex
 			astMut = true
 		}
 		if parsed {
-			if skippedNonHTTP {
-				for _, h := range astHosts {
-					addHost(h)
-				}
-				return hosts, astMut, astIncomplete
-			}
-			// Destinations a nested or runner reading decoded
-			// (send-keys hexadecimal bytes, an expanded
-			// positional) may not appear in the rendered text.
+			// The parsed host list is authoritative, including
+			// when it is empty and no statement was skipped:
+			// rescanning the raw input would restore hosts the
+			// shell never sends a request to, such as a URL in
+			// a comment, and record them as baseline evidence.
+			// Destinations a nested, runner or launcher reading
+			// decoded (send-keys hexadecimal bytes, an expanded
+			// positional) are already in the parsed list. The
+			// raw rescan below is only for input that does not
+			// parse as shell.
 			for _, h := range astHosts {
 				addHost(h)
-			}
-			if len(input) > 0 {
-				for _, t := range ExtractTargets(toolName, input) {
-					addHost(t.Host)
-				}
-			}
-			if renderedText != "" {
-				extractHostsFromText(renderedText, addHost)
 			}
 			return hosts, astMut, astIncomplete
 		}
