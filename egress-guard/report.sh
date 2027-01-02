@@ -23,7 +23,9 @@ echo "=== 1) Connections flagged by the firewall (since: $SINCE) ==="
 # --version stops before a journal is opened, so an invalid period is reported without access to it too.
 command -v journalctl >/dev/null && journalctl --since "$SINCE" --version >/dev/null
 # Without access to the system journal, journalctl may still exit 0 and only hint at it on stderr, unless -q is given.
-if [ -z "$(journalctl -k -n 1 -q --no-pager 2>/dev/null)" ] && [ -n "$(journalctl -k -n 1 --no-pager 2>&1 >/dev/null)" ]; then
+note=""
+if [ -z "$(journalctl -k -n 1 -q --no-pager 2>/dev/null)" ]; then note=$(journalctl -k -n 1 --no-pager 2>&1 >/dev/null || true); fi
+if [[ "$note" == *"insufficient permissions"* || "$note" == *"You are currently not seeing messages from"* ]]; then
   echo "(cannot read kernel log: run with sudo or add your user to the adm group)"
 else
   # No journalctl -g: it exits 1 both on an error and when nothing matches.
@@ -38,7 +40,8 @@ else
         rows=$((rows + 1))
         printf '%6s  %-8s %-16s %-5s %-6s %s\n' "$cnt" "$mode" "$ip" "$proto" "${port:--}" "${ip2name[$ip]:-(no DNS: direct IP)}"
       done
-  if [ "$rows" -eq 0 ]; then echo "(none)"; fi
+  # A notice such as "No journal files were found." comes with exit 0 and is hidden by -q, so show it here.
+  if [ "$rows" -eq 0 ]; then echo "(${note:-none})"; fi
 fi
 
 echo
