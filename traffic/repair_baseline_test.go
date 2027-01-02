@@ -549,6 +549,17 @@ func TestRequestText(t *testing.T) {
 	if want := "GET https://a.test/login?next=*"; head != want {
 		t.Errorf("nested URL credential after partial mask:\ngot  %s\nwant %s", head, want)
 	}
+	multiPassMask := func(_, value string) string {
+		s := MaskNamed(value, "[redacted]")
+		for _, tok := range accessJWTs(s) {
+			s = strings.ReplaceAll(s, tok, "[redacted]")
+		}
+		return s
+	}
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/note?note=t%3D" + strings.ReplaceAll(jwt, ".", "%252E") + "%20password%3Dhunter22"}, "*", multiPassMask)
+	if want := "GET https://a.test/note?note=t=[redacted] password=[redacted]"; head != want {
+		t.Errorf("multi-pass partial redactions:\ngot  %s\nwant %s", head, want)
+	}
 	if head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/x"}, "*", show); head != "GET https://a.test/x" {
 		t.Errorf("without a query: %s", head)
 	}

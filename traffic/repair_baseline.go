@@ -659,9 +659,7 @@ func cleanEncoded(name, raw, mask string, clean func(name, value string) string)
 			if shown == mask {
 				return mask
 			}
-			if out == raw {
-				out = shown
-			}
+			out, plain = shown, shown
 		}
 		next := unescapeQuery(plain)
 		if next == plain {
