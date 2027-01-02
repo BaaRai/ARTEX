@@ -25,8 +25,9 @@ import (
 // executorEnvNames are the server variables an agent process keeps: the search
 // path and locale, the temp directory, the non-interactive defaults Norma sets, the
 // proxy and CA trust variables the agents pass to their shells (agent.proxyEnv),
-// the browser location of the image (Dockerfile), the shim's own non-secret
-// variables, and the task name the agents give their shells (agent.ExecTaskEnv).
+// the browser location and the update-check opt-out of the image (Dockerfile), the
+// shim's own non-secret variables, and the task name the agents give their shells
+// (agent.ExecTaskEnv).
 // HOME and XDG_CACHE_HOME are replaced by the executor's home.
 var executorEnvNames = nameSet(
 	"PATH", "HOME", "XDG_CACHE_HOME",
@@ -38,7 +39,7 @@ var executorEnvNames = nameSet(
 	"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
 	"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY",
 	"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS",
-	"PLAYWRIGHT_BROWSERS_PATH",
+	"PLAYWRIGHT_BROWSERS_PATH", "NO_UPDATE_NOTIFIER",
 	envExecBash, envExecUID, envExecGID, envExecHome,
 	agent.ExecTaskEnv,
 )
