@@ -1,0 +1,70 @@
+name: skills-lab
+
+networks:
+  labnet:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+services:
+  web:
+    build: ./web
+    hostname: web
+    ports:
+      - "8080:5000"
+    networks:
+      labnet:
+        ipv4_address: 172.28.0.20
+
+  smb:
+    build: ./smb
+    hostname: smb
+    ports:
+      - "4445:445"
+    networks:
+      labnet:
+        ipv4_address: 172.28.0.21
+
+  dc:
+    image: nowsci/samba-domain
+    hostname: dc
+    privileged: true
+    environment:
+      DOMAIN: CORP.LOCAL
+      DOMAINPASS: "LabPassw0rd!"
+      INSECURE_LDAP: "true"
+      NOCOMPLEXITY: "true"
+      DNS_FORWARDER: "1.1.1.1"
+    volumes:
+      - dcdata:/var/lib/samba
+    ports:
+      - "1389:389"
+      - "4446:445"
+    networks:
+      labnet:
+        ipv4_address: 172.28.0.10
+
+  dns:
+    build: ./dns
+    hostname: dns
+    networks:
+      labnet:
+        ipv4_address: 172.28.0.53
+
+  toolbox:
+    build: ./toolbox
+    command: sleep infinity
+    working_dir: /skills
+    dns:
+      - 172.28.0.53
+    depends_on:
+      - dns
+    volumes:
+      - ..:/skills
+      - ./wordlists:/opt/wordlists:ro
+    networks:
+      labnet:
+        ipv4_address: 172.28.0.30
+
+volumes:
+  dcdata:

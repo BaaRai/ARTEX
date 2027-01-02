@@ -1,0 +1,19 @@
+name: skills-lab-ad
+
+services:
+  member:
+    build: ./ad/member
+    hostname: member
+    privileged: true
+    dns:
+      - 172.28.0.53
+    environment:
+      DOMAINPASS: "LabPassw0rd!"
+    depends_on:
+      - dc
+      - dns
+    ports:
+      - "4447:445"
+    networks:
+      labnet:
+        ipv4_address: 172.28.0.22
